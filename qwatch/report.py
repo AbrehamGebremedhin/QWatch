@@ -1,0 +1,66 @@
+"""Render run results: report.md always, report.html on request."""
+
+import base64
+import html
+import json
+from datetime import datetime
+
+
+def summary_line(results):
+    passed = sum(1 for r in results if r["verdict"] == "pass")
+    return f"{passed}/{len(results)} passed"
+
+
+def write_markdown(results, run_dir, cfg):
+    lines = [f"# QWatch report — {run_dir.name}",
+             f"\nTarget: {cfg['target']['url']}  \nResult: **{summary_line(results)}**\n",
+             "| Test | Area | Verdict | Reason |", "|---|---|---|---|"]
+    for r in results:
+        icon = "✅" if r["verdict"] == "pass" else "❌"
+        lines.append(f"| {r['id']} | {r['area']} | {icon} {r['verdict']} | {r['reason']} |")
+    for r in results:
+        lines.append(f"\n## {r['id']}: {r['title']}\n\nExpected: {r['expected']}\n")
+        for i, s in enumerate(r["steps"], 1):
+            shot = f" ([shot](shots/{r['id']}/{s['screenshot']}))" if s["screenshot"] else ""
+            lines.append(f"{i}. `{s['action']}` {s['args']} → {s['result']}{shot}")
+    path = run_dir / "report.md"
+    path.write_text("\n".join(lines), encoding="utf-8")
+    return path
+
+
+def write_html(results, run_dir, cfg):
+    def img(rid, name):
+        p = run_dir / "shots" / rid / name
+        if not p.exists():
+            return ""
+        b64 = base64.b64encode(p.read_bytes()).decode()
+        return f'<img src="data:image/png;base64,{b64}" loading="lazy">'
+
+    rows = "".join(
+        f"<tr class={r['verdict']}><td>{html.escape(r['id'])}</td><td>{html.escape(r['area'])}</td>"
+        f"<td>{r['verdict']}</td><td>{html.escape(r['reason'])}</td></tr>" for r in results)
+    details = ""
+    for r in results:
+        steps = "".join(
+            f"<li><code>{html.escape(s['action'])}</code> {html.escape(str(s['args']))} → "
+            f"{html.escape(s['result'])}{img(r['id'], s['screenshot']) if s['screenshot'] else ''}</li>"
+            for s in r["steps"])
+        details += (f"<details><summary>{r['verdict'].upper()} — {html.escape(r['id'])}: "
+                    f"{html.escape(r['title'])}</summary><ol>{steps}</ol></details>")
+    doc = f"""<!doctype html><meta charset="utf-8"><title>QWatch {run_dir.name}</title>
+<style>body{{font-family:system-ui;max-width:60rem;margin:2rem auto;padding:0 1rem}}
+table{{border-collapse:collapse;width:100%}}td,th{{border:1px solid #ccc;padding:.4rem}}
+tr.pass td{{background:#e8f5e9}}tr.fail td{{background:#ffebee}}
+img{{max-width:100%;display:block;margin:.5rem 0;border:1px solid #ccc}}
+details{{margin:1rem 0}}summary{{cursor:pointer;font-weight:600}}</style>
+<h1>QWatch — {run_dir.name}</h1><p>Target: {html.escape(cfg['target']['url'])} — <b>{summary_line(results)}</b></p>
+<table><tr><th>Test</th><th>Area</th><th>Verdict</th><th>Reason</th></tr>{rows}</table>{details}"""
+    path = run_dir / "report.html"
+    path.write_text(doc, encoding="utf-8")
+    return path
+
+
+def write_json(results, run_dir):
+    (run_dir / "results.json").write_text(
+        json.dumps({"time": datetime.now().isoformat(), "results": results}, indent=2, default=str),
+        encoding="utf-8")

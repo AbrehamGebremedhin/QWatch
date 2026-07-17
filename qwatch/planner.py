@@ -1,0 +1,110 @@
+"""Repo exploration + test plan generation/updating."""
+
+import json
+from pathlib import Path
+
+from . import llm
+
+PLAN_PATH = Path(".qwatch/testplan.json")
+SKIP_DIRS = {".git", "node_modules", ".venv", "venv", "__pycache__", ".next",
+             "dist", "build", "target", ".qwatch", "coverage", ".idea", ".vscode"}
+
+PLAN_SYSTEM = """You are a senior QA engineer building a test plan for a web application.
+Explore the repository with the tools given: read documentation (README, docs/) first,
+then routes/pages/forms and key business logic. Be selective — read what defines user-facing behavior.
+
+When you understand the app, reply (no tool call) with ONLY a JSON array of test cases:
+[{"id": "kebab-case-unique", "area": "short area name e.g. auth, checkout",
+  "title": "what is verified", "steps": ["natural language step", ...],
+  "expected": "observable expected outcome"}]
+
+Steps must be executable by a browser-driving agent (navigate, click, fill, verify text).
+Cover the main user flows and important edge cases (empty input, invalid input). 10-25 cases."""
+
+UPDATE_SYSTEM = """You are a senior QA engineer updating an existing test plan after code changes.
+Explore the repository with the tools given to understand the changed behavior.
+
+Reply (no tool call) with ONLY a JSON array: the complete, corrected set of test cases for the
+affected area(s) — keep still-valid cases (same ids), fix outdated ones, add cases for new behavior,
+omit cases for removed behavior. Same schema as the existing cases shown to you."""
+
+
+def fs_tools(root):
+    root = Path(root).resolve()
+
+    def list_files(subdir="."):
+        base = (root / subdir).resolve()
+        if not base.is_relative_to(root):
+            return "ERROR: path outside repo"
+        out = []
+        for p in sorted(base.rglob("*")):
+            if any(part in SKIP_DIRS for part in p.parts):
+                continue
+            if p.is_file():
+                out.append(str(p.relative_to(root)))
+            if len(out) >= 500:
+                out.append("... (truncated at 500 files)")
+                break
+        return "\n".join(out) or "(empty)"
+
+    def read_file(path):
+        p = (root / path).resolve()
+        if not p.is_relative_to(root):
+            return "ERROR: path outside repo"
+        if not p.is_file():
+            return f"ERROR: no such file: {path}"
+        return p.read_text(errors="replace")[:15000]
+
+    return {
+        "list_files": (
+            {"name": "list_files", "description": "List files in the repo (recursive), one relative path per line.",
+             "parameters": {"type": "object", "properties": {
+                 "subdir": {"type": "string", "description": "Subdirectory to list, default repo root."}}}},
+            list_files),
+        "read_file": (
+            {"name": "read_file", "description": "Read a file from the repo (truncated to 15k chars).",
+             "parameters": {"type": "object", "properties": {
+                 "path": {"type": "string", "description": "Relative path of the file."}},
+              "required": ["path"]}},
+            read_file),
+    }
+
+
+def load_plan():
+    if not PLAN_PATH.exists():
+        raise SystemExit("No test plan found. Run `qwatch plan` first.")
+    return json.loads(PLAN_PATH.read_text(encoding="utf-8"))
+
+
+def save_plan(cases):
+    PLAN_PATH.parent.mkdir(parents=True, exist_ok=True)
+    PLAN_PATH.write_text(json.dumps(cases, indent=2), encoding="utf-8")
+
+
+def generate(cfg):
+    reply = llm.tool_loop(
+        PLAN_SYSTEM,
+        f"Repository root is the tool root. The app runs at {cfg['target']['url']}. Build the test plan.",
+        fs_tools(cfg["target"]["repo"]),
+        model=cfg["llm"]["model"],
+        max_steps=60,
+    )
+    cases = llm.parse_json_reply(reply)
+    save_plan(cases)
+    return cases
+
+
+def update(cfg, changes, area=None):
+    """Re-plan the affected area(s) after a change description; merge into the saved plan."""
+    cases = load_plan()
+    scope = [c for c in cases if not area or c["area"] == area]
+    user = (f"The app at {cfg['target']['url']} changed. Change description:\n{changes}\n\n"
+            + (f"Focus area: {area}\n\n" if area else "")
+            + f"Existing test cases in scope:\n{json.dumps(scope, indent=2)}")
+    reply = llm.tool_loop(UPDATE_SYSTEM, user, fs_tools(cfg["target"]["repo"]),
+                          model=cfg["llm"]["model"], max_steps=60)
+    new_scope = llm.parse_json_reply(reply)
+    touched = {c["area"] for c in new_scope} | ({area} if area else set())
+    merged = [c for c in cases if c["area"] not in touched] + new_scope
+    save_plan(merged)
+    return new_scope

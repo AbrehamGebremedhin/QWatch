@@ -1,0 +1,30 @@
+# Copy to qwatch.toml and edit. Secrets are NEVER put here — they come from env vars:
+#   DEEPSEEK_API_KEY      always required
+#   TELEGRAM_BOT_TOKEN    if "telegram" in channels
+#   SLACK_WEBHOOK_URL     if "slack" in channels
+#   DISCORD_WEBHOOK_URL   if "discord" in channels
+#   SMTP_PASSWORD         if "email" in channels
+
+[target]
+repo = "C:/path/to/your/site/repo"   # codebase QWatch reads to build the plan
+url = "http://localhost:3000"        # running site QWatch tests
+
+[llm]
+model = "deepseek-chat"              # or "deepseek-reasoner"
+max_steps = 30                       # per-test browser action cap
+
+[browser]
+headless = true
+
+[report]
+# markdown is always written; pick any extras: "html", "telegram", "slack", "discord", "email"
+channels = ["markdown"]
+
+[notify.telegram]
+chat_id = ""                         # your chat id (message @userinfobot on Telegram)
+
+[notify.email]
+smtp_host = "smtp.gmail.com"
+smtp_port = 587
+from_addr = ""
+to_addr = ""
