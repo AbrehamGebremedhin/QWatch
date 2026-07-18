@@ -9,7 +9,7 @@ DEFAULTS = {
     "target": {"repo": "", "url": ""},
     "llm": llm.DEFAULTS,
     "browser": {"headless": True},
-    "run": {"workers": 4},
+    "run": {"workers": 0, "retries": 2},
     "report": {"channels": ["markdown"]},
     "notify": {},
 }

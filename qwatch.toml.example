@@ -21,7 +21,8 @@ max_steps = 30                       # per-test browser action cap
 headless = true
 
 [run]
-workers = 4                          # tests run in parallel, each in its own browser
+workers = 0                          # parallel browsers; 0 = auto (2x CPU cores)
+retries = 2                          # extra attempts on infra errors (LLM/browser crash, step cap) — real test failures are never retried
 
 [report]
 # markdown is always written; pick any extras: "html", "telegram", "slack", "discord", "email"

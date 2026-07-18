@@ -28,7 +28,8 @@ def run_case(case, cfg, run_dir):
             try:
                 reply = llm.tool_loop(RUN_SYSTEM, user, b.tools(), cfg["llm"])
                 if reply is None:
-                    result.update(verdict="fail", reason=f"Step cap ({cfg['llm']['max_steps']}) hit — test never concluded.")
+                    result.update(verdict="fail", error=True,
+                                  reason=f"Step cap ({cfg['llm']['max_steps']}) hit — test never concluded.")
                 else:
                     verdict = llm.parse_json_reply(reply)
                     result["verdict"] = verdict.get("verdict", "fail")
@@ -36,6 +37,17 @@ def run_case(case, cfg, run_dir):
             finally:
                 result["steps"] = b.steps
     except Exception as e:
-        result.update(verdict="fail", reason=f"Runner error: {e}")
+        result.update(verdict="fail", error=True, reason=f"Runner error: {e}")
     result["duration"] = round(time.monotonic() - t0, 1)
     return result
+
+
+def run_case_with_retry(case, cfg, run_dir):
+    """Retry infrastructure failures (error=True: crashes, step-cap) — never genuine test fails."""
+    retries = cfg["run"]["retries"]
+    for attempt in range(1, retries + 2):
+        result = run_case(case, cfg, run_dir)
+        result["attempts"] = attempt
+        if not result.get("error") or attempt > retries:
+            return result
+        time.sleep(5 * attempt)  # ponytail: linear backoff, enough for LLM rate limits

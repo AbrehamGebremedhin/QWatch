@@ -18,7 +18,8 @@ def write_markdown(results, run_dir, cfg):
              "| Test | Area | Verdict | Time | Reason |", "|---|---|---|---|---|"]
     for r in results:
         icon = "✅" if r["verdict"] == "pass" else "❌"
-        lines.append(f"| {r['id']} | {r['area']} | {icon} {r['verdict']} | {r.get('duration', 0)}s | {r['reason']} |")
+        tries = f" ({r['attempts']} tries)" if r.get("attempts", 1) > 1 else ""
+        lines.append(f"| {r['id']} | {r['area']} | {icon} {r['verdict']} | {r.get('duration', 0)}s{tries} | {r['reason']} |")
     for r in results:
         lines.append(f"\n## {r['id']}: {r['title']}\n\nExpected: {r['expected']}\n")
         for i, s in enumerate(r["steps"], 1):

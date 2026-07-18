@@ -32,4 +32,5 @@ vars — see qwatch.toml.example). Edit `.qwatch/testplan.json` by hand freely; 
 
 ```sh
 uv run python test_llm.py
+uv run python test_queue.py
 ```

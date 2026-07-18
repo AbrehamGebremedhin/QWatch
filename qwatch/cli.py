@@ -1,4 +1,5 @@
 import argparse
+import os
 import sys
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from datetime import datetime
@@ -44,12 +45,15 @@ def main():
     run_dir = Path(".qwatch/runs") / datetime.now().strftime("%Y%m%d-%H%M%S")
     run_dir.mkdir(parents=True)
     # each worker thread gets its own Playwright instance inside run_case
+    # workers=0 → auto: I/O-bound (LLM round-trips), so 2x cores; capped by case count
+    workers = cfg["run"]["workers"] or (os.cpu_count() or 2) * 2
     results = [None] * len(cases)
-    with ThreadPoolExecutor(max_workers=min(cfg["run"]["workers"], len(cases))) as ex:
-        futs = {ex.submit(runner.run_case, c, cfg, run_dir): i for i, c in enumerate(cases)}
+    with ThreadPoolExecutor(max_workers=min(workers, len(cases))) as ex:
+        futs = {ex.submit(runner.run_case_with_retry, c, cfg, run_dir): i for i, c in enumerate(cases)}
         for done, fut in enumerate(as_completed(futs), 1):
             r = results[futs[fut]] = fut.result()
-            print(f"[{done}/{len(cases)}] {r['id']}: {r['verdict'].upper()} ({r['duration']}s) — {r['reason']}")
+            tries = f", try {r['attempts']}" if r.get("attempts", 1) > 1 else ""
+            print(f"[{done}/{len(cases)}] {r['id']}: {r['verdict'].upper()} ({r['duration']}s{tries}) — {r['reason']}")
 
     report.write_json(results, run_dir)
     report.write_junit(results, run_dir)
