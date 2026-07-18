@@ -1,5 +1,6 @@
 import argparse
 import sys
+from concurrent.futures import ThreadPoolExecutor, as_completed
 from datetime import datetime
 from pathlib import Path
 
@@ -42,14 +43,16 @@ def main():
 
     run_dir = Path(".qwatch/runs") / datetime.now().strftime("%Y%m%d-%H%M%S")
     run_dir.mkdir(parents=True)
-    results = []
-    for i, case in enumerate(cases, 1):
-        print(f"[{i}/{len(cases)}] {case['id']} ... ", end="", flush=True)
-        r = runner.run_case(case, cfg, run_dir)
-        print(f"{r['verdict'].upper()} — {r['reason']}")
-        results.append(r)
+    # each worker thread gets its own Playwright instance inside run_case
+    results = [None] * len(cases)
+    with ThreadPoolExecutor(max_workers=min(cfg["run"]["workers"], len(cases))) as ex:
+        futs = {ex.submit(runner.run_case, c, cfg, run_dir): i for i, c in enumerate(cases)}
+        for done, fut in enumerate(as_completed(futs), 1):
+            r = results[futs[fut]] = fut.result()
+            print(f"[{done}/{len(cases)}] {r['id']}: {r['verdict'].upper()} ({r['duration']}s) — {r['reason']}")
 
     report.write_json(results, run_dir)
+    report.write_junit(results, run_dir)
     md = report.write_markdown(results, run_dir, cfg)
     channels = cfg["report"]["channels"]
     print(f"\n{report.summary_line(results)} — {md}")

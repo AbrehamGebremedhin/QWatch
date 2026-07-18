@@ -3,6 +3,7 @@
 import base64
 import html
 import json
+import xml.etree.ElementTree as ET
 from datetime import datetime
 
 
@@ -14,10 +15,10 @@ def summary_line(results):
 def write_markdown(results, run_dir, cfg):
     lines = [f"# QWatch report — {run_dir.name}",
              f"\nTarget: {cfg['target']['url']}  \nResult: **{summary_line(results)}**\n",
-             "| Test | Area | Verdict | Reason |", "|---|---|---|---|"]
+             "| Test | Area | Verdict | Time | Reason |", "|---|---|---|---|---|"]
     for r in results:
         icon = "✅" if r["verdict"] == "pass" else "❌"
-        lines.append(f"| {r['id']} | {r['area']} | {icon} {r['verdict']} | {r['reason']} |")
+        lines.append(f"| {r['id']} | {r['area']} | {icon} {r['verdict']} | {r.get('duration', 0)}s | {r['reason']} |")
     for r in results:
         lines.append(f"\n## {r['id']}: {r['title']}\n\nExpected: {r['expected']}\n")
         for i, s in enumerate(r["steps"], 1):
@@ -58,6 +59,19 @@ details{{margin:1rem 0}}summary{{cursor:pointer;font-weight:600}}</style>
     path = run_dir / "report.html"
     path.write_text(doc, encoding="utf-8")
     return path
+
+
+def write_junit(results, run_dir):
+    """JUnit XML — the lingua franca CI systems (GitHub/GitLab/Jenkins) ingest natively."""
+    suite = ET.Element("testsuite", name="qwatch", tests=str(len(results)),
+                       failures=str(sum(1 for r in results if r["verdict"] != "pass")),
+                       time=str(round(sum(r.get("duration", 0) for r in results), 1)))
+    for r in results:
+        tc = ET.SubElement(suite, "testcase", classname=r["area"], name=f"{r['id']}: {r['title']}",
+                           time=str(r.get("duration", 0)))
+        if r["verdict"] != "pass":
+            ET.SubElement(tc, "failure", message=r["reason"])
+    ET.ElementTree(suite).write(run_dir / "junit.xml", encoding="utf-8", xml_declaration=True)
 
 
 def write_json(results, run_dir):

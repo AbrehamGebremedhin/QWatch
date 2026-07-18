@@ -3,10 +3,13 @@ import sys
 import tomllib
 from pathlib import Path
 
+from . import llm
+
 DEFAULTS = {
     "target": {"repo": "", "url": ""},
-    "llm": {"model": "deepseek-chat", "max_steps": 30},
+    "llm": llm.DEFAULTS,
     "browser": {"headless": True},
+    "run": {"workers": 4},
     "report": {"channels": ["markdown"]},
     "notify": {},
 }

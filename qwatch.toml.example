@@ -10,11 +10,18 @@ repo = "C:/path/to/your/site/repo"   # codebase QWatch reads to build the plan
 url = "http://localhost:3000"        # running site QWatch tests
 
 [llm]
+# Any OpenAI-compatible provider works — set base_url + model + api_key_env accordingly,
+# e.g. OpenAI (https://api.openai.com/v1), Ollama (http://localhost:11434/v1), vLLM.
 model = "deepseek-chat"              # or "deepseek-reasoner"
+base_url = "https://api.deepseek.com"
+api_key_env = "DEEPSEEK_API_KEY"     # name of the env var holding the key
 max_steps = 30                       # per-test browser action cap
 
 [browser]
 headless = true
+
+[run]
+workers = 4                          # tests run in parallel, each in its own browser
 
 [report]
 # markdown is always written; pick any extras: "html", "telegram", "slack", "discord", "email"

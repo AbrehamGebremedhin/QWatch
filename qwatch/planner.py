@@ -86,7 +86,7 @@ def generate(cfg):
         PLAN_SYSTEM,
         f"Repository root is the tool root. The app runs at {cfg['target']['url']}. Build the test plan.",
         fs_tools(cfg["target"]["repo"]),
-        model=cfg["llm"]["model"],
+        cfg["llm"],
         max_steps=60,
     )
     cases = llm.parse_json_reply(reply)
@@ -102,7 +102,7 @@ def update(cfg, changes, area=None):
             + (f"Focus area: {area}\n\n" if area else "")
             + f"Existing test cases in scope:\n{json.dumps(scope, indent=2)}")
     reply = llm.tool_loop(UPDATE_SYSTEM, user, fs_tools(cfg["target"]["repo"]),
-                          model=cfg["llm"]["model"], max_steps=60)
+                          cfg["llm"], max_steps=60)
     new_scope = llm.parse_json_reply(reply)
     touched = {c["area"] for c in new_scope} | ({area} if area else set())
     merged = [c for c in cases if c["area"] not in touched] + new_scope

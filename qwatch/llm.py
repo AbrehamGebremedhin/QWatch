@@ -1,4 +1,4 @@
-"""DeepSeek client + the one generic tool-loop used by planner and runner."""
+"""LLM client (any OpenAI-compatible API) + the one generic tool-loop used by planner and runner."""
 
 import json
 import os
@@ -6,22 +6,24 @@ import sys
 
 from openai import OpenAI
 
-BASE_URL = "https://api.deepseek.com"
+DEFAULTS = {"model": "deepseek-chat", "base_url": "https://api.deepseek.com",
+            "api_key_env": "DEEPSEEK_API_KEY", "max_steps": 30}
 
 
-def client():
-    key = os.environ.get("DEEPSEEK_API_KEY", "")
+def client(cfg=DEFAULTS):
+    key = os.environ.get(cfg["api_key_env"], "")
     if not key:
-        sys.exit("Set the DEEPSEEK_API_KEY environment variable.")
-    return OpenAI(api_key=key, base_url=BASE_URL)
+        sys.exit(f"Set the {cfg['api_key_env']} environment variable.")
+    return OpenAI(api_key=key, base_url=cfg["base_url"])
 
 
-def tool_loop(system, user, tools, model="deepseek-chat", max_steps=30, cl=None):
-    """Run an agentic loop. tools = {name: (schema, fn)}.
+def tool_loop(system, user, tools, cfg=DEFAULTS, max_steps=None, cl=None):
+    """Run an agentic loop. tools = {name: (schema, fn)}. cfg is the [llm] config section.
 
     Returns the model's final text reply, or None if max_steps was hit.
     """
-    cl = cl or client()
+    cl = cl or client(cfg)
+    model, max_steps = cfg["model"], max_steps or cfg["max_steps"]
     schemas = [{"type": "function", "function": s} for s, _ in tools.values()]
     msgs = [
         {"role": "system", "content": system},
