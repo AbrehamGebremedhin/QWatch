@@ -9,6 +9,8 @@ from . import config, notify, planner, report, runner
 
 
 def main():
+    # ponytail: Windows consoles default to cp1252; test output contains non-Latin text
+    sys.stdout.reconfigure(encoding="utf-8", errors="replace")
     ap = argparse.ArgumentParser(prog="qwatch", description="LLM-powered QA testing bot")
     ap.add_argument("-c", "--config", default="qwatch.toml")
     sub = ap.add_subparsers(dest="cmd", required=True)

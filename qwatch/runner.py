@@ -21,10 +21,15 @@ def run_case(case, cfg, run_dir):
     shots.mkdir(parents=True, exist_ok=True)
     user = (f"Site base URL: {cfg['target']['url']}\n\nTest case:\n{json.dumps(case, indent=2)}\n\n"
             "Execute it now, starting with goto.")
+    # cases with "preauth": false get a clean, logged-out browser
+    init_script = cfg["browser"]["init_script"] if case.get("preauth", True) else ""
+    if init_script:
+        user += "\nNote: the browser session is pre-authenticated — treat any 'log in' step as already satisfied."
     result = dict(case, steps=[])
     t0 = time.monotonic()
     try:
-        with Browser(cfg["target"]["url"], shots, headless=cfg["browser"]["headless"]) as b:
+        with Browser(cfg["target"]["url"], shots, headless=cfg["browser"]["headless"],
+                     init_script=init_script) as b:
             try:
                 reply = llm.tool_loop(RUN_SYSTEM, user, b.tools(), cfg["llm"])
                 if reply is None:

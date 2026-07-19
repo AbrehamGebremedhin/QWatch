@@ -8,7 +8,7 @@ from . import llm
 DEFAULTS = {
     "target": {"repo": "", "url": ""},
     "llm": llm.DEFAULTS,
-    "browser": {"headless": True},
+    "browser": {"headless": True, "init_script": ""},
     "run": {"workers": 0, "retries": 2},
     "report": {"channels": ["markdown"]},
     "notify": {},

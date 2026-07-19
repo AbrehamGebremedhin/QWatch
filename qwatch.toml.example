@@ -19,6 +19,10 @@ max_steps = 30                       # per-test browser action cap
 
 [browser]
 headless = true
+# Optional JS run before app code on every page load — e.g. seed a session token so
+# tests skip an un-automatable OAuth login. Cases with "preauth": false in the test
+# plan (e.g. login tests) get a clean browser without it.
+# init_script = "localStorage.setItem('token', '...')"
 
 [run]
 workers = 0                          # parallel browsers; 0 = auto (2x CPU cores)

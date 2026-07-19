@@ -9,13 +9,15 @@ SNAPSHOT_LIMIT = 12000
 
 
 class Browser:
-    def __init__(self, base_url, shots_dir, headless=True):
+    def __init__(self, base_url, shots_dir, headless=True, init_script=""):
         self.base_url = base_url
         self.shots_dir = shots_dir
         self.steps = []  # [{action, args, result, screenshot}]
         self._pw = sync_playwright().start()
         self._browser = self._pw.chromium.launch(headless=headless)
         self.page = self._browser.new_page()
+        if init_script:  # runs before app JS on every navigation, e.g. to seed an auth token
+            self.page.add_init_script(init_script)
 
     def close(self):
         self._browser.close()
