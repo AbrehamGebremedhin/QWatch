@@ -1,0 +1,53 @@
+"""Tool loop and JSON-reply parsing — no network, scripted client."""
+
+import pytest
+from conftest import FakeClient
+
+from qwatch import llm
+
+ADD = {"add": ({"name": "add", "parameters": {}}, lambda a, b: a + b)}
+
+
+def test_tool_result_fed_back_and_final_reply_returned():
+    fc = FakeClient([[("add", '{"a": 2, "b": 3}')], '{"verdict": "pass", "reason": "2+3=5"}'])
+    reply = llm.tool_loop("sys", "user", ADD, cl=fc)
+    assert llm.parse_json_reply(reply) == {"verdict": "pass", "reason": "2+3=5"}
+    tool_msgs = [m for m in fc.messages if isinstance(m, dict) and m.get("role") == "tool"]
+    assert tool_msgs == [{"role": "tool", "tool_call_id": "0", "content": "5"}]
+
+
+def test_tool_error_goes_back_as_text_and_loop_survives():
+    fc = FakeClient([[("boom", "{}")], "done"])
+    boom = {"boom": ({"name": "boom", "parameters": {}}, lambda: 1 / 0)}
+    assert llm.tool_loop("sys", "user", boom, cl=fc) == "done"
+    tool_msg = next(m for m in fc.messages if isinstance(m, dict) and m.get("role") == "tool")
+    assert tool_msg["content"].startswith("ERROR:")
+
+
+def test_max_steps_hit_returns_none():
+    fc = FakeClient([[("add", '{"a": 1, "b": 1}')]] * 3)
+    assert llm.tool_loop("sys", "user", ADD, max_steps=3, cl=fc) is None
+
+
+def test_client_requires_api_key(monkeypatch):
+    monkeypatch.delenv("DEEPSEEK_API_KEY", raising=False)
+    with pytest.raises(SystemExit):
+        llm.client()
+    monkeypatch.setenv("DEEPSEEK_API_KEY", "k")
+    assert llm.client() is not None
+
+
+@pytest.mark.parametrize("text", [
+    '{"a": 1}',
+    '```json\n{"a": 1}\n```',
+    '```\n{"a": 1}\n```',
+    'Here you go: {"a": 1} hope that helps',
+])
+def test_parse_json_reply_tolerates_fences_and_prose(text):
+    assert llm.parse_json_reply(text) == {"a": 1}
+
+
+def test_parse_json_reply_array_and_none():
+    assert llm.parse_json_reply("[1, 2]") == [1, 2]
+    with pytest.raises(ValueError):
+        llm.parse_json_reply(None)

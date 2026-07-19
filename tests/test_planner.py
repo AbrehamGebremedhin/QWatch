@@ -1,0 +1,92 @@
+"""fs_tools against a real tmp tree; plan persistence; generate/update with the loop faked."""
+
+import json
+
+import pytest
+
+from qwatch import planner
+
+AUTH1 = {"id": "login-ok", "area": "auth", "title": "old", "steps": [], "expected": "e"}
+AUTH2 = {"id": "login-bad", "area": "auth", "title": "old", "steps": [], "expected": "e"}
+SHOP = {"id": "buy", "area": "shop", "title": "t", "steps": [], "expected": "e"}
+
+
+@pytest.fixture
+def repo(tmp_path):
+    (tmp_path / "app.py").write_text("routes")
+    (tmp_path / "docs").mkdir()
+    (tmp_path / "docs" / "readme.md").write_text("# doc " + "x" * 20000)
+    (tmp_path / "node_modules").mkdir()
+    (tmp_path / "node_modules" / "junk.js").write_text("junk")
+    return tmp_path
+
+
+def test_list_files_recurses_and_skips_junk_dirs(repo):
+    out = planner.fs_tools(repo)["list_files"][1]()
+    assert "app.py" in out and "readme.md" in out
+    assert "node_modules" not in out
+
+
+def test_list_files_truncates_at_500(tmp_path):
+    for i in range(510):
+        (tmp_path / f"f{i:04d}.txt").write_text("x")
+    out = planner.fs_tools(tmp_path)["list_files"][1]()
+    assert "truncated at 500" in out
+    assert len(out.splitlines()) == 501
+
+
+def test_path_escape_blocked(repo):
+    tools = planner.fs_tools(repo)
+    assert tools["list_files"][1]("..") == "ERROR: path outside repo"
+    assert tools["read_file"][1]("../secret.txt") == "ERROR: path outside repo"
+
+
+def test_read_file(repo):
+    read = planner.fs_tools(repo)["read_file"][1]
+    assert read("app.py") == "routes"
+    assert read("nope.py").startswith("ERROR: no such file")
+    assert len(read("docs/readme.md")) == 15000
+
+
+def test_plan_roundtrip_and_missing(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    with pytest.raises(SystemExit):
+        planner.load_plan()
+    planner.save_plan([AUTH1])
+    assert planner.load_plan() == [AUTH1]
+
+
+def test_generate_saves_parsed_reply(cfg, tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr(planner.llm, "tool_loop", lambda *a, **kw: json.dumps([AUTH1]))
+    assert planner.generate(cfg) == [AUTH1]
+    assert planner.load_plan() == [AUTH1]
+
+
+def test_update_replaces_touched_area_only(cfg, tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    planner.save_plan([AUTH1, AUTH2, SHOP])
+    new_auth = [dict(AUTH1, title="new"),
+                {"id": "login-2fa", "area": "auth", "title": "n", "steps": [], "expected": "e"}]
+    seen = {}
+
+    def fake_loop(system, user, *a, **kw):
+        seen["user"] = user
+        return json.dumps(new_auth)
+
+    monkeypatch.setattr(planner.llm, "tool_loop", fake_loop)
+    assert planner.update(cfg, "login changed", area="auth") == new_auth
+    merged = planner.load_plan()
+    assert SHOP in merged and len(merged) == 3
+    assert AUTH2 not in merged  # dropped by the model, stays dropped
+    assert dict(AUTH1, title="new") in merged
+    assert "login changed" in seen["user"] and SHOP["id"] not in seen["user"]  # scoped to area
+
+
+def test_update_without_area_keeps_untouched_areas(cfg, tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    planner.save_plan([AUTH1, SHOP])
+    monkeypatch.setattr(planner.llm, "tool_loop", lambda *a, **kw: json.dumps([AUTH1]))
+    planner.update(cfg, "auth rewritten")
+    merged = planner.load_plan()
+    assert SHOP in merged and AUTH1 in merged

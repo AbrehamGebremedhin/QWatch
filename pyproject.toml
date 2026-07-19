@@ -10,6 +10,16 @@ dependencies = [
 [project.scripts]
 qwatch = "qwatch.cli:main"
 
+[dependency-groups]
+dev = ["pytest>=8"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+markers = [
+    "browser: drives a real Chromium (needs `playwright install chromium`)",
+    "e2e: full cli pipeline with a real browser",
+]
+
 [build-system]
 requires = ["uv_build>=0.8"]
 build-backend = "uv_build"

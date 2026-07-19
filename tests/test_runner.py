@@ -1,0 +1,100 @@
+"""run_case with Browser and the LLM loop faked; the retry policy."""
+
+from unittest.mock import patch
+
+import pytest
+
+from qwatch import runner
+
+CASE = {"id": "t1", "area": "auth", "title": "t", "steps": ["go"], "expected": "ok"}
+
+
+class FakeBrowser:
+    def __init__(self, *a, **kw):
+        self.steps = [{"action": "goto", "args": "/", "result": "URL: /", "screenshot": None}]
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *exc):
+        pass
+
+    def tools(self):
+        return {}
+
+
+@pytest.fixture
+def browserless(monkeypatch):
+    monkeypatch.setattr(runner, "Browser", FakeBrowser)
+
+
+def test_pass_verdict_parsed(browserless, monkeypatch, cfg, tmp_path):
+    monkeypatch.setattr(runner.llm, "tool_loop",
+                        lambda *a, **kw: '{"verdict": "pass", "reason": "saw it"}')
+    r = runner.run_case(CASE, cfg, tmp_path)
+    assert r["verdict"] == "pass" and r["reason"] == "saw it"
+    assert r["steps"][0]["action"] == "goto"
+    assert "duration" in r and not r.get("error")
+
+
+def test_step_cap_is_infra_failure(browserless, monkeypatch, cfg, tmp_path):
+    monkeypatch.setattr(runner.llm, "tool_loop", lambda *a, **kw: None)
+    r = runner.run_case(CASE, cfg, tmp_path)
+    assert r["verdict"] == "fail" and r["error"] and "Step cap" in r["reason"]
+
+
+def test_browser_crash_is_runner_error(monkeypatch, cfg, tmp_path):
+    def boom(*a, **kw):
+        raise RuntimeError("no chromium")
+    monkeypatch.setattr(runner, "Browser", boom)
+    r = runner.run_case(CASE, cfg, tmp_path)
+    assert r["verdict"] == "fail" and r["error"] and "Runner error: no chromium" in r["reason"]
+
+
+def test_steps_survive_loop_crash(browserless, monkeypatch, cfg, tmp_path):
+    def die(*a, **kw):
+        raise RuntimeError("api down")
+    monkeypatch.setattr(runner.llm, "tool_loop", die)
+    r = runner.run_case(CASE, cfg, tmp_path)
+    assert r["verdict"] == "fail" and r["error"]
+    assert r["steps"][0]["action"] == "goto"
+
+
+# -- retry policy (migrated from the old test_queue.py self-check) -----------
+
+def test_retry_clears_infra_errors(cfg):
+    calls = []
+
+    def flaky(case, c, run_dir):
+        calls.append(1)
+        if len(calls) < 3:
+            return {"verdict": "fail", "error": True, "reason": "Runner error: boom"}
+        return {"verdict": "pass", "reason": "ok"}
+
+    with patch.object(runner, "run_case", flaky), patch("time.sleep"):
+        r = runner.run_case_with_retry({}, cfg, None)
+    assert r["verdict"] == "pass" and r["attempts"] == 3
+
+
+def test_genuine_failure_never_retried(cfg):
+    calls = []
+
+    def real_fail(case, c, run_dir):
+        calls.append(1)
+        return {"verdict": "fail", "reason": "button missing"}
+
+    with patch.object(runner, "run_case", real_fail):
+        r = runner.run_case_with_retry({}, cfg, None)
+    assert r["verdict"] == "fail" and r["attempts"] == 1 and len(calls) == 1
+
+
+def test_retries_exhaust_and_last_result_returned(cfg):
+    calls = []
+
+    def always_error(case, c, run_dir):
+        calls.append(1)
+        return {"verdict": "fail", "error": True, "reason": "Runner error: down"}
+
+    with patch.object(runner, "run_case", always_error), patch("time.sleep"):
+        r = runner.run_case_with_retry({}, cfg, None)
+    assert r["verdict"] == "fail" and r["attempts"] == 3 and len(calls) == 3

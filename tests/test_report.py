@@ -1,0 +1,52 @@
+import json
+import xml.etree.ElementTree as ET
+
+import pytest
+
+from qwatch import report
+
+RESULTS = [
+    {"id": "ok-case", "area": "auth", "title": "Login works", "expected": "logged in",
+     "verdict": "pass", "reason": "saw dashboard", "duration": 3.2, "attempts": 1,
+     "steps": [{"action": "goto", "args": "/", "result": "URL: /", "screenshot": "001.png"}]},
+    {"id": "bad-case", "area": "shop", "title": "Checkout", "expected": "receipt",
+     "verdict": "fail", "reason": "<script>alert(1)</script>", "duration": 1.0, "attempts": 3,
+     "steps": [{"action": "click", "args": "button 'Buy'", "result": "ERROR: timeout", "screenshot": None}]},
+]
+
+
+def test_summary_line():
+    assert report.summary_line(RESULTS) == "1/2 passed"
+
+
+def test_markdown(tmp_path, cfg):
+    md = report.write_markdown(RESULTS, tmp_path, cfg).read_text(encoding="utf-8")
+    assert "**1/2 passed**" in md
+    assert "(3 tries)" in md
+    assert "shots/ok-case/001.png" in md
+    assert "`goto` / → URL: /" in md
+
+
+def test_junit(tmp_path):
+    report.write_junit(RESULTS, tmp_path)
+    suite = ET.parse(tmp_path / "junit.xml").getroot()
+    assert suite.get("tests") == "2" and suite.get("failures") == "1"
+    assert float(suite.get("time")) == pytest.approx(4.2)
+    fail = suite.find("testcase[@classname='shop']/failure")
+    assert fail is not None and "script" in fail.get("message")
+
+
+def test_html_escapes_and_inlines_shots(tmp_path, cfg):
+    shot = tmp_path / "shots" / "ok-case"
+    shot.mkdir(parents=True)
+    (shot / "001.png").write_bytes(b"\x89PNG-not-really")
+    doc = report.write_html(RESULTS, tmp_path, cfg).read_text(encoding="utf-8")
+    assert "<script>alert(1)</script>" not in doc
+    assert "&lt;script&gt;" in doc
+    assert "data:image/png;base64," in doc
+
+
+def test_json_roundtrip(tmp_path):
+    report.write_json(RESULTS, tmp_path)
+    data = json.loads((tmp_path / "results.json").read_text(encoding="utf-8"))
+    assert data["results"] == RESULTS and "time" in data

@@ -1,0 +1,101 @@
+"""Full pipeline through cli.main(): real config, plan file, browser, reports — only the LLM faked."""
+
+import json
+import sys
+
+import pytest
+from conftest import FakeClient
+
+from qwatch import cli, llm
+
+CASES = [
+    {"id": "home-loads", "area": "smoke", "title": "Home page shows heading",
+     "steps": ["open /", "verify heading"], "expected": "Demo Shop heading visible"},
+    {"id": "submit-flow", "area": "form", "title": "Submit button gives feedback",
+     "steps": ["open /", "click Submit"], "expected": "confirmation appears"},
+]
+
+PASS_HOME = [[("goto", '{"path": "/"}')],
+             '{"verdict": "pass", "reason": "heading visible"}']
+PASS_SUBMIT = [[("goto", '{"path": "/"}')],
+               [("click", '{"role": "button", "name": "Submit"}')],
+               '{"verdict": "pass", "reason": "Submitted message shown"}']
+FAIL_SUBMIT = PASS_SUBMIT[:2] + ['{"verdict": "fail", "reason": "no receipt shown"}']
+
+
+class RoutedClient(FakeClient):
+    """Picks the script whose case id appears in the user prompt (one client per case)."""
+
+    def __init__(self, scripts):
+        super().__init__([])
+        self.scripts = scripts
+
+    def _create(self, model, messages, tools):
+        if not self.turns:
+            user = messages[1]["content"]
+            self.turns = next(list(t) for cid, t in self.scripts.items() if cid in user)
+        return super()._create(model, messages, tools)
+
+
+def setup_project(tmp_path, monkeypatch, site, scripts):
+    monkeypatch.chdir(tmp_path)
+    (tmp_path / "qwatch.toml").write_text(
+        f'[target]\nrepo = "."\nurl = "{site}"\n\n[run]\nworkers = 1\nretries = 0\n')
+    (tmp_path / ".qwatch").mkdir()
+    (tmp_path / ".qwatch" / "testplan.json").write_text(json.dumps(CASES))
+    monkeypatch.setattr(llm, "client", lambda cfg=None: RoutedClient(scripts))
+
+
+def run_cli(monkeypatch, *argv):
+    monkeypatch.setattr(sys, "argv", ["qwatch", *argv])
+    with pytest.raises(SystemExit) as e:
+        cli.main()
+    return e.value.code
+
+
+@pytest.mark.e2e
+def test_run_with_failure(tmp_path, monkeypatch, site, chromium):
+    setup_project(tmp_path, monkeypatch, site,
+                  {"home-loads": PASS_HOME, "submit-flow": FAIL_SUBMIT})
+    assert run_cli(monkeypatch, "run") == 1
+
+    run_dir = next((tmp_path / ".qwatch" / "runs").iterdir())
+    md = (run_dir / "report.md").read_text(encoding="utf-8")
+    assert "1/2 passed" in md and "no receipt shown" in md
+    results = json.loads((run_dir / "results.json").read_text(encoding="utf-8"))["results"]
+    assert {r["id"]: r["verdict"] for r in results} == {"home-loads": "pass", "submit-flow": "fail"}
+    assert all(r["steps"] for r in results)
+    assert (run_dir / "junit.xml").exists()
+    assert (run_dir / "shots" / "home-loads" / "001.png").exists()
+
+
+@pytest.mark.e2e
+def test_run_all_pass_exits_zero(tmp_path, monkeypatch, site, chromium):
+    setup_project(tmp_path, monkeypatch, site,
+                  {"home-loads": PASS_HOME, "submit-flow": PASS_SUBMIT})
+    assert run_cli(monkeypatch, "run") == 0
+
+
+# -- cheap, browserless pipeline checks --------------------------------------
+
+def test_plan_command_writes_plan(tmp_path, monkeypatch, capsys):
+    monkeypatch.chdir(tmp_path)
+    (tmp_path / "qwatch.toml").write_text('[target]\nrepo = "."\nurl = "http://x/"\n')
+    monkeypatch.setattr(llm, "tool_loop", lambda *a, **kw: json.dumps(CASES))
+    monkeypatch.setattr(sys, "argv", ["qwatch", "plan"])
+    cli.main()
+    plan = json.loads((tmp_path / ".qwatch" / "testplan.json").read_text(encoding="utf-8"))
+    assert plan == CASES
+    out = capsys.readouterr().out
+    assert "2 test cases" in out and "[smoke] home-loads" in out
+
+
+def test_run_filter_no_match_exits(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    (tmp_path / "qwatch.toml").write_text('[target]\nrepo = "."\nurl = "http://x/"\n')
+    (tmp_path / ".qwatch").mkdir()
+    (tmp_path / ".qwatch" / "testplan.json").write_text(json.dumps(CASES))
+    monkeypatch.setattr(sys, "argv", ["qwatch", "run", "--test", "nope"])
+    with pytest.raises(SystemExit) as e:
+        cli.main()
+    assert "No test cases match" in str(e.value)
