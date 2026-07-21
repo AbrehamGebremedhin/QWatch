@@ -7,6 +7,8 @@
 
 [target]
 repo = "C:/path/to/your/site/repo"   # codebase QWatch reads to build the plan
+# repo = "https://github.com/owner/name"  # or read straight from GitHub, no clone needed
+                                      # (set GITHUB_TOKEN env var for private repos / higher rate limits)
 url = "http://localhost:3000"        # running site QWatch tests
 
 [llm]

@@ -90,3 +90,50 @@ def test_update_without_area_keeps_untouched_areas(cfg, tmp_path, monkeypatch):
     planner.update(cfg, "auth rewritten")
     merged = planner.load_plan()
     assert SHOP in merged and AUTH1 in merged
+
+
+class _FakeResp:
+    def __init__(self, data):
+        self.data = data
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *exc):
+        return False
+
+    def read(self):
+        return self.data
+
+
+def test_repo_tools_local_path_uses_fs_tools(repo):
+    out = planner.repo_tools(str(repo))["list_files"][1]()
+    assert "app.py" in out
+
+
+def test_repo_tools_detects_github_url(monkeypatch):
+    seen = {}
+    monkeypatch.setattr(planner, "gh_tools", lambda owner, name: seen.update(owner=owner, name=name) or {})
+    planner.repo_tools("https://github.com/AbrehamGebremedhin/SmartStudy")
+    assert seen == {"owner": "AbrehamGebremedhin", "name": "SmartStudy"}
+
+
+def test_gh_tools_lists_files_and_reads_content(monkeypatch):
+    def fake_api(url, token):
+        if url.endswith("/repos/o/r"):
+            return {"default_branch": "main"}
+        return {"tree": [
+            {"path": "app.py", "type": "blob"},
+            {"path": "node_modules/junk.js", "type": "blob"},  # SKIP_DIRS
+            {"path": "src", "type": "tree"},                   # not a blob
+        ]}
+
+    monkeypatch.setattr(planner, "_gh_api", fake_api)
+    monkeypatch.setattr(planner.urllib.request, "urlopen", lambda req, timeout: _FakeResp(b"routes"))
+
+    tools = planner.gh_tools("o", "r")
+    out = tools["list_files"][1]()
+    assert "app.py" in out
+    assert "node_modules" not in out and "src" not in out
+    assert tools["read_file"][1]("app.py") == "routes"
+    assert tools["read_file"][1]("missing.py").startswith("ERROR: no such file")

@@ -79,7 +79,7 @@ class Browser:
             return self._record("press", key, self._snapshot())
 
         def wait(seconds):
-            self.page.wait_for_timeout(min(float(seconds), 5) * 1000)
+            self.page.wait_for_timeout(min(float(seconds), 30) * 1000)
             return self._record("wait", f"{seconds}s", self._snapshot())
 
         el = {"role": {"type": "string", "description": "ARIA role, e.g. button, link, textbox, checkbox"},
@@ -97,6 +97,6 @@ class Browser:
                                "parameters": {"type": "object", "properties": {**el, "value": {"type": "string"}}, "required": ["role", "name", "value"]}}, select_option),
             "press": ({"name": "press", "description": "Press a keyboard key, e.g. Enter, Tab, Escape.",
                        "parameters": {"type": "object", "properties": {"key": {"type": "string"}}, "required": ["key"]}}, press),
-            "wait": ({"name": "wait", "description": "Wait up to 5 seconds for the page to settle, then snapshot.",
+            "wait": ({"name": "wait", "description": "Wait up to 30 seconds for the page to settle, then snapshot.",
                       "parameters": {"type": "object", "properties": {"seconds": {"type": "number"}}, "required": ["seconds"]}}, wait),
         }

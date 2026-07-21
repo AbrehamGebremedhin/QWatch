@@ -1,6 +1,10 @@
 """Repo exploration + test plan generation/updating."""
 
 import json
+import os
+import re
+import urllib.error
+import urllib.request
 from pathlib import Path
 
 from . import llm
@@ -55,6 +59,13 @@ def fs_tools(root):
             return f"ERROR: no such file: {path}"
         return p.read_text(errors="replace")[:15000]
 
+    return _schema(list_files, read_file)
+
+
+_GH_RE = re.compile(r"^https?://github\.com/([^/]+)/([^/]+?)(?:\.git)?/?$")
+
+
+def _schema(list_files, read_file):
     return {
         "list_files": (
             {"name": "list_files", "description": "List files in the repo (recursive), one relative path per line.",
@@ -68,6 +79,50 @@ def fs_tools(root):
               "required": ["path"]}},
             read_file),
     }
+
+
+def _gh_api(url, token):
+    req = urllib.request.Request(url, headers={
+        "Accept": "application/vnd.github+json",
+        **({"Authorization": f"Bearer {token}"} if token else {}),
+    })
+    with urllib.request.urlopen(req, timeout=20) as r:
+        return json.loads(r.read())
+
+
+def gh_tools(owner, name):
+    """Read a public (or, with GITHUB_TOKEN set, private) GitHub repo with no local clone —
+    one Trees API call lists every file, read_file fetches raw content per path."""
+    token = os.environ.get("GITHUB_TOKEN", "")
+    branch = _gh_api(f"https://api.github.com/repos/{owner}/{name}", token)["default_branch"]
+    tree = _gh_api(f"https://api.github.com/repos/{owner}/{name}/git/trees/{branch}?recursive=1", token)
+    paths = [e["path"] for e in tree.get("tree", []) if e["type"] == "blob"
+             and not any(part in SKIP_DIRS for part in Path(e["path"]).parts)]
+
+    def list_files(subdir="."):
+        prefix = "" if subdir in (".", "") else subdir.rstrip("/") + "/"
+        out = [p for p in paths if p.startswith(prefix)][:500]
+        return "\n".join(out) or "(empty)"
+
+    def read_file(path):
+        if path not in paths:
+            return f"ERROR: no such file: {path}"
+        req = urllib.request.Request(
+            f"https://raw.githubusercontent.com/{owner}/{name}/{branch}/{path}",
+            headers={"Authorization": f"token {token}"} if token else {})
+        try:
+            with urllib.request.urlopen(req, timeout=20) as r:
+                return r.read().decode(errors="replace")[:15000]
+        except urllib.error.HTTPError as e:
+            return f"ERROR: {e}"
+
+    return _schema(list_files, read_file)
+
+
+def repo_tools(repo):
+    """repo is either a local path or a github.com URL — dispatch to the matching reader."""
+    m = _GH_RE.match(repo.strip())
+    return gh_tools(*m.groups()) if m else fs_tools(repo)
 
 
 def load_plan():
@@ -85,7 +140,7 @@ def generate(cfg):
     reply = llm.tool_loop(
         PLAN_SYSTEM,
         f"Repository root is the tool root. The app runs at {cfg['target']['url']}. Build the test plan.",
-        fs_tools(cfg["target"]["repo"]),
+        repo_tools(cfg["target"]["repo"]),
         cfg["llm"],
         max_steps=60,
     )
@@ -101,7 +156,7 @@ def update(cfg, changes, area=None):
     user = (f"The app at {cfg['target']['url']} changed. Change description:\n{changes}\n\n"
             + (f"Focus area: {area}\n\n" if area else "")
             + f"Existing test cases in scope:\n{json.dumps(scope, indent=2)}")
-    reply = llm.tool_loop(UPDATE_SYSTEM, user, fs_tools(cfg["target"]["repo"]),
+    reply = llm.tool_loop(UPDATE_SYSTEM, user, repo_tools(cfg["target"]["repo"]),
                           cfg["llm"], max_steps=60)
     new_scope = llm.parse_json_reply(reply)
     touched = {c["area"] for c in new_scope} | ({area} if area else set())

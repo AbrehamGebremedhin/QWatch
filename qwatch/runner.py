@@ -22,7 +22,7 @@ def run_case(case, cfg, run_dir):
     user = (f"Site base URL: {cfg['target']['url']}\n\nTest case:\n{json.dumps(case, indent=2)}\n\n"
             "Execute it now, starting with goto.")
     # cases with "preauth": false get a clean, logged-out browser
-    init_script = cfg["browser"]["init_script"] if case.get("preauth", True) else ""
+    init_script = cfg["browser"].get("init_script", "") if case.get("preauth", True) else ""
     if init_script:
         user += "\nNote: the browser session is pre-authenticated — treat any 'log in' step as already satisfied."
     result = dict(case, steps=[])
