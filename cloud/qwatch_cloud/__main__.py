@@ -1,0 +1,41 @@
+"""Operator CLI: qwatch-cloud gen-key | init-db | add-tenant <name> [--github-token TOK] | serve"""
+
+import argparse
+import sys
+
+from cryptography.fernet import Fernet
+
+from . import db, security
+
+
+def main():
+    ap = argparse.ArgumentParser(prog="qwatch-cloud")
+    sub = ap.add_subparsers(dest="cmd", required=True)
+    sub.add_parser("gen-key", help="Print a fresh Fernet secret key for QWATCH_CLOUD_SECRET_KEY")
+    sub.add_parser("init-db", help="Create the database tables")
+    at = sub.add_parser("add-tenant", help="Provision a tenant; prints its API key ONCE")
+    at.add_argument("name")
+    at.add_argument("--github-token", help="Tenant GitHub token (stored encrypted at rest)")
+    srv = sub.add_parser("serve", help="Run the API server")
+    srv.add_argument("--host", default="127.0.0.1")
+    srv.add_argument("--port", type=int, default=8000)
+    args = ap.parse_args()
+
+    if args.cmd == "gen-key":
+        print(Fernet.generate_key().decode())
+    elif args.cmd == "init-db":
+        db.init_db()
+        print("database initialized")
+    elif args.cmd == "add-tenant":
+        key = security.new_api_key()
+        enc = security.encrypt(args.github_token) if args.github_token else None
+        tid = db.create_tenant(args.name, security.hash_key(key), enc)
+        print(f"tenant {args.name} created: {tid}")
+        print(f"API key (shown once, store it now): {key}")
+    elif args.cmd == "serve":
+        import uvicorn
+        uvicorn.run("qwatch_cloud.api:app", host=args.host, port=args.port)
+
+
+if __name__ == "__main__":
+    sys.exit(main())

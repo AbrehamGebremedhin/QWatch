@@ -56,3 +56,9 @@ run. The report lists which URL paths were exercised.
 ```sh
 uv run pytest        # browser/e2e tests auto-skip if chromium isn't installed
 ```
+
+## Cloud
+
+`cloud/` is a multi-tenant SaaS wrapper (FastAPI) that runs this CLI per tenant behind auth,
+a job queue, encrypted secrets, and SSRF-guarded targets — see [cloud/README.md](cloud/README.md).
+The engine stays a plain CLI; the service shells out to it.

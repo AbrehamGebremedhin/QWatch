@@ -68,20 +68,22 @@ regression flagging, and issue dedupe.
 | 4.4 | **Visual regression** — baseline screenshots per step, pixel-diff on later runs, flag drift | L | **Deferred.** Baseline storage + per-step diff tolerance + a review/approve loop is a project on its own, and pixel-diffing aria-snapshot-driven tests is low ROI until there's real usage asking for it. Revisit post-launch. |
 | 4.5 | **Test data hooks** ✅ — `[hooks] setup`/`teardown` shell commands; teardown always runs (even on crash) | S | Global, not per-area (YAGNI); per-area is the upgrade path if a customer needs it |
 
-## Phase 5 — SaaS platform (separate service repo; engine stays a CLI)
+## Phase 5 — SaaS platform (scaffolded in `cloud/`; engine stays a CLI)
 
-From the SaaS assessment — ordered by how soon each one hurts.
+Vertical slice scaffolded: auth → SSRF-guarded run creation → job queue → per-tenant CLI
+worker → metered cost → hosted report. Security-critical parts built for real; commercial
+and network-isolation parts deferred with rationale in `cloud/README.md`.
 
 | # | Item | Effort | Notes |
 |---|------|--------|-------|
-| 5.1 | **Unit economics** — Phase 1.3 metering rolled into per-run cost dashboards; price runs above known COGS | M | Blocks pricing; do first |
-| 5.2 | **Secrets custody** — customer GITHUB_TOKENs, site credentials, init_script tokens: encrypted at rest, scoped, never logged | L | The part where "lazy" stops applying |
-| 5.3 | **Abuse & isolation** — browsers run against arbitrary customer URLs: target-URL validation, egress-filtered worker containers, proof of site ownership | L | SSRF/DDoS-for-hire risk; GitHub App install doubles as ownership proof |
-| 5.4 | **Multi-tenancy plumbing** — auth, orgs, jobs table, per-tenant storage; engine takes explicit `--config/--plan/--out` paths so workers invoke it per-tenant | M–L | The explicit-paths change lands in this repo; the rest in the service |
-| 5.5 | **Trigger surface** — GitHub Action + deploy webhook → queue → worker shells the CLI → store run dir | M | The MVP trigger is CI, not a dashboard |
-| 5.6 | **Hosted results** — serve each run's existing `report.html` at a signed URL | S | The report viewer already exists; don't rebuild it |
-| 5.7 | **Billing** — Stripe metered billing on runs (backed by 5.1) | M | |
-| 5.8 | **GitHub App onboarding** — repo access + ownership proof + issue-filing identity (3.3) in one install | M | |
+| 5.1 | **Unit economics** ✅ (basis) — each job records metered cost from the engine's `results.json`; dashboards/pricing on top | M | Metering done; presentation later |
+| 5.2 | **Secrets custody** ✅ — tenant tokens Fernet-encrypted at rest, decrypted only into the worker subprocess env, never logged/returned; API keys stored as hashes | L | `cloud/security.py` |
+| 5.3 | **Abuse & isolation** ◑ — SSRF target-URL validation ✅ (public-IP-only); egress-filtered containers + ownership proof ⚠️ deferred | L | URL check is TOCTOU-only; container egress filtering is the real defense |
+| 5.4 | **Multi-tenancy plumbing** ✅ — bearer auth, tenants/jobs tables, per-tenant working dirs, tenant-scoped reads. Engine needs no `--path` change: worker uses per-tenant CWD | M–L | Lazier than the planned explicit-paths engine change |
+| 5.5 | **Trigger surface** ◑ — HTTP `POST /runs` ✅; GitHub Action / deploy webhook wrapper ⚠️ deferred | M | The API is the trigger; a thin Action calls it |
+| 5.6 | **Hosted results** ✅ — `GET /runs/{id}/report` serves the run's `report.html`, auth-gated (signed URLs = upgrade) | S | Reuses the engine's existing HTML report |
+| 5.7 | **Billing** ⚠️ deferred — Stripe metered billing on `jobs.cost` | M | Cost is captured; wiring is next |
+| 5.8 | **GitHub App onboarding** ⚠️ deferred — repo access + ownership proof + issue identity in one install | M | |
 
 ---
 

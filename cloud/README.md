@@ -1,0 +1,77 @@
+# QWatch Cloud
+
+Multi-tenant SaaS wrapper around the QWatch engine. The engine stays a plain CLI; this
+service adds auth, a job queue, per-tenant isolation, secrets custody, and hosted reports.
+It shells out to `qwatch` in a per-tenant working directory — it does not import engine
+internals, so the two can split into separate repos later without code changes.
+
+## Architecture (MVP)
+
+```
+POST /runs ──auth──▶ SSRF-validate url ──▶ jobs table ──▶ queue ──▶ worker
+                                                                      │ per-tenant workdir
+                                                                      │ qwatch plan && qwatch run
+                                                                      ▼
+GET /runs/{id}          ◀── status + metered cost ◀── results.json
+GET /runs/{id}/report   ◀── report.html (auth-gated)
+```
+
+- **`security.py`** — the load-bearing module. SSRF target-URL validation, Fernet
+  encryption of tenant secrets at rest, SHA-256 API-key hashing.
+- **`db.py`** — tenants + jobs in SQLite (stdlib).
+- **`worker.py`** — in-process `queue.Queue` + one daemon thread; runs the CLI per tenant,
+  meters cost from the engine's `results.json`.
+- **`api.py`** — FastAPI: bearer auth, create/poll runs, serve reports. Tenant-scoped so no
+  tenant can read another's jobs.
+- **`__main__.py`** — operator CLI: `gen-key`, `init-db`, `add-tenant`, `serve`.
+
+## Run it
+
+```sh
+uv sync
+export QWATCH_CLOUD_SECRET_KEY=$(uv run qwatch-cloud gen-key)   # persist this
+export QWATCH_CLOUD_LLM_KEY=sk-...                              # the platform's own LLM key
+uv run qwatch-cloud init-db
+uv run qwatch-cloud add-tenant acme --github-token ghp_...      # prints the API key ONCE
+uv run qwatch-cloud serve
+
+curl -XPOST localhost:8000/runs -H "Authorization: Bearer qw_..." \
+  -H 'content-type: application/json' -d '{"repo":"owner/name","url":"https://staging.acme.com"}'
+```
+
+## Security posture
+
+| Concern | Status |
+|---|---|
+| Secrets at rest | ✅ Fernet-encrypted; decrypted only into the worker subprocess env, never logged or returned |
+| API keys | ✅ Only the hash is stored; the key is shown once at provisioning |
+| SSRF on target URLs | ✅ Public-IP-only validation (blocks loopback/private/link-local incl. cloud metadata) |
+| Tenant isolation (data) | ✅ Every job read is tenant-scoped; each run gets its own working directory |
+| Tenant isolation (network/compute) | ⚠️ **Deferred** — see below |
+
+## Deferred (deliberately not built yet)
+
+Scaffolding stops at the honest line. These are real and required before taking untrusted
+customers, and each is called out where it bites:
+
+- **Container isolation + egress filtering** — the URL check is TOCTOU-vulnerable to DNS
+  rebinding; the actual defense is running each job's browser in a sandboxed container whose
+  network egress is filtered to public IPs. The in-process worker is a stand-in; swap
+  `worker.py` for a container-dispatching one, keep everything else.
+- **Proof of site ownership** — nothing yet stops a tenant pointing runs at a site they don't
+  own. The GitHub App install is the intended ownership signal.
+- **GitHub App onboarding** — repo access + ownership proof + issue-filing identity in one
+  install (roadmap 5.8).
+- **Stripe metered billing** — cost is metered per job (`jobs.cost`); wiring it to Stripe is
+  roadmap 5.7.
+- **Signed report URLs** — reports are auth-gated today; signed expiring URLs are the upgrade.
+- **Durable queue + crash recovery** — `queue.Queue` is in-memory; stale jobs are failed on
+  restart rather than resumed. A broker (or a DB-polling worker) is the upgrade.
+- **Multi-provider LLM keys** — the worker hardcodes the engine's DeepSeek env var; per-tenant
+  or per-plan provider routing comes with billing.
+
+## Test
+
+```sh
+uv run pytest
+```
