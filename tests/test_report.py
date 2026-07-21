@@ -12,6 +12,7 @@ RESULTS = [
     {"id": "bad-case", "area": "shop", "title": "Checkout", "expected": "receipt",
      "verdict": "fail", "reason": "<script>alert(1)</script>", "duration": 1.0, "attempts": 3,
      "severity": "major", "actual": "error page instead of receipt",
+     "status": "new failure", "suspect": "Checkout API path changed in api.py",
      "tokens": {"prompt": 9000, "completion": 1000}, "cost": 0.005, "browser": "chromium 141",
      "steps": [{"action": "click", "args": "button 'Buy'", "result": "ERROR: timeout", "screenshot": None}]},
 ]
@@ -27,8 +28,9 @@ def test_markdown(tmp_path, cfg):
     assert "(3 tries)" in md
     assert "shots/ok-case/001.png" in md
     assert "`goto` / → URL: /" in md
-    assert "❌ fail (major)" in md
+    assert "❌ fail (major, new failure)" in md
     assert "Severity: **major**" in md and "Actual: error page instead of receipt" in md
+    assert "Suspected cause: Checkout API path changed in api.py" in md
     assert "10,000 tokens ($0.005)" in md
 
 

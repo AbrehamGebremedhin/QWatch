@@ -1,6 +1,8 @@
-"""Execute test cases: one agentic browser session per case."""
+"""Execute test cases: one agentic browser session per case. Plus post-run analysis
+(root-cause hints) that needs the same LLM + target-repo access."""
 
 import json
+import subprocess
 import time
 
 from . import llm
@@ -60,6 +62,43 @@ def run_case(case, cfg, run_dir):
     result["duration"] = round(time.monotonic() - t0, 1)
     result["tokens"], result["cost"] = usage, llm.cost(usage, cfg["llm"])
     return result
+
+
+HINT_SYSTEM = """You are a QA engineer investigating a newly-failing test. Given the failure
+details and the code diff since the test last passed, name the most likely cause in one or
+two sentences, citing files from the diff. If the diff doesn't plausibly explain the
+failure, say exactly that."""
+
+
+def _git(repo, *args):
+    try:
+        out = subprocess.run(["git", "-C", repo, *args], capture_output=True, text=True, timeout=30)
+        return out.stdout.strip() if out.returncode == 0 else ""
+    except Exception:
+        return ""  # git missing, repo is a URL, timeout — all mean "no git info"
+
+
+def repo_commit(repo):
+    return _git(repo, "rev-parse", "HEAD")
+
+
+def add_root_cause(result, cfg):
+    """Attach a suspected-cause note to a new failure by diffing since its last green commit."""
+    diff = _git(cfg["target"]["repo"], "diff", f"{result['last_green']}..HEAD")
+    if not diff:
+        return
+    u = {}
+    hint = llm.tool_loop(
+        HINT_SYSTEM,
+        f"Test: {result['id']} — {result['title']}\nReason: {result['reason']}\n"
+        f"Actual: {result.get('actual', '')}\nIssues detected: {result.get('evidence', [])}\n\n"
+        f"Diff since last green:\n{diff[:30000]}",
+        {}, cfg["llm"], max_steps=1, usage=u)
+    if hint:
+        result["suspect"] = hint.strip()
+        for k, v in u.items():
+            result["tokens"][k] = result["tokens"].get(k, 0) + v
+        result["cost"] = llm.cost(result["tokens"], cfg["llm"])
 
 
 def run_case_with_retry(case, cfg, run_dir):

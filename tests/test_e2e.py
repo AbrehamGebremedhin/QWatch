@@ -31,7 +31,7 @@ class RoutedClient(FakeClient):
         super().__init__([])
         self.scripts = scripts
 
-    def _create(self, model, messages, tools):
+    def _create(self, model, messages, tools=None):
         if not self.turns:
             user = messages[1]["content"]
             self.turns = next(list(t) for cid, t in self.scripts.items() if cid in user)
@@ -63,7 +63,7 @@ def test_run_with_failure(tmp_path, monkeypatch, site, chromium):
     run_dir = next((tmp_path / ".qwatch" / "runs").iterdir())
     md = (run_dir / "report.md").read_text(encoding="utf-8")
     assert "1/2 passed" in md and "no receipt shown" in md
-    assert "fail (major)" in md and "Actual: message area stayed empty" in md
+    assert "fail (major, new failure)" in md and "Actual: message area stayed empty" in md
     assert "tokens" in md  # FakeClient reports usage, so the run total shows up
     data = json.loads((run_dir / "results.json").read_text(encoding="utf-8"))
     assert data["target"] and data["model"] and data["browser"].startswith("chromium")
@@ -79,6 +79,28 @@ def test_run_all_pass_exits_zero(tmp_path, monkeypatch, site, chromium):
     setup_project(tmp_path, monkeypatch, site,
                   {"home-loads": PASS_HOME, "submit-flow": PASS_SUBMIT})
     assert run_cli(monkeypatch, "run") == 0
+
+
+@pytest.mark.e2e
+def test_history_retest_and_known_issues(tmp_path, monkeypatch, site, chromium):
+    setup_project(tmp_path, monkeypatch, site,
+                  {"home-loads": PASS_HOME, "submit-flow": FAIL_SUBMIT})
+    assert run_cli(monkeypatch, "run") == 1
+
+    # retest runs only the failing case; history labels it still-failing
+    assert run_cli(monkeypatch, "retest") == 1
+    run_dir = sorted((tmp_path / ".qwatch" / "runs").iterdir())[-1]
+    md = (run_dir / "report.md").read_text(encoding="utf-8")
+    assert "1 test cases" not in md  # sanity: markdown, not cli output
+    assert "still failing (2 runs)" in md and "home-loads" not in md
+
+    # ledger silences the failure: still reported, but exit code goes green
+    (tmp_path / ".qwatch" / "known-issues.json").write_text(
+        json.dumps([{"id": "submit-flow", "note": "filed #7"}]))
+    assert run_cli(monkeypatch, "retest") == 0
+    run_dir = sorted((tmp_path / ".qwatch" / "runs").iterdir())[-1]
+    md = (run_dir / "report.md").read_text(encoding="utf-8")
+    assert "known issue" in md and "filed #7" in md
 
 
 # -- cheap, browserless pipeline checks --------------------------------------

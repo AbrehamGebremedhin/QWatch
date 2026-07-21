@@ -80,6 +80,38 @@ def test_steps_survive_loop_crash(browserless, monkeypatch, cfg, tmp_path):
     assert r["steps"][0]["action"] == "goto"
 
 
+# -- root-cause hints ---------------------------------------------------------
+
+def test_add_root_cause_feeds_diff_and_merges_usage(monkeypatch, cfg):
+    r = {"id": "t1", "title": "T", "reason": "broke", "last_green": "abc",
+         "tokens": {"prompt": 1}, "cost": 0, "evidence": ["HTTP 500: POST /api/coupon"]}
+    monkeypatch.setattr(runner, "_git", lambda repo, *a: "diff --git a/coupon.py b/coupon.py")
+    seen = {}
+
+    def fake_loop(system, user, tools, c, max_steps=None, usage=None):
+        seen["user"] = user
+        usage.update(prompt=10, completion=2)
+        return "Coupon validation moved server-side in coupon.py."
+
+    monkeypatch.setattr(runner.llm, "tool_loop", fake_loop)
+    runner.add_root_cause(r, cfg)
+    assert r["suspect"].startswith("Coupon validation")
+    assert r["tokens"] == {"prompt": 11, "completion": 2}
+    assert "diff --git" in seen["user"] and "HTTP 500" in seen["user"]
+
+
+def test_root_cause_skipped_without_diff(monkeypatch, cfg):
+    monkeypatch.setattr(runner, "_git", lambda *a: "")
+    r = {"id": "t1", "title": "T", "reason": "broke", "last_green": "abc", "tokens": {}, "cost": 0}
+    runner.add_root_cause(r, cfg)
+    assert "suspect" not in r
+
+
+def test_repo_commit_empty_for_non_git(tmp_path):
+    assert runner.repo_commit(str(tmp_path)) == ""
+    assert runner.repo_commit("https://github.com/o/r") == ""
+
+
 # -- retry policy (migrated from the old test_queue.py self-check) -----------
 
 def test_retry_clears_infra_errors(cfg):

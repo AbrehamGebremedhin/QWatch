@@ -5,7 +5,7 @@ from concurrent.futures import ThreadPoolExecutor, as_completed
 from datetime import datetime
 from pathlib import Path
 
-from . import config, llm, notify, planner, report, runner
+from . import config, history, llm, notify, planner, report, runner
 
 
 def main():
@@ -23,6 +23,8 @@ def main():
     run.add_argument("--tag", help="Only run tests carrying this tag, e.g. smoke")
     run.add_argument("--changes", help="Describe what changed; the plan is updated for the area first")
 
+    sub.add_parser("retest", help="Re-run only the tests that are currently failing")
+
     args = ap.parse_args()
     cfg = config.load(args.config)
 
@@ -37,34 +39,51 @@ def main():
             print(f"  [{c['area']}] {c['id']}: {c['title']}")
         return
 
-    # run
-    if args.changes:
+    # run / retest
+    if getattr(args, "changes", None):
         usage = {}
         updated = planner.update(cfg, args.changes, args.area, usage=usage)
         print(f"Plan updated: {len(updated)} case(s) in scope after changes.{plan_cost(usage)}")
     cases = planner.load_plan()
-    if args.area:
+    if args.cmd == "retest":
+        failing = history.last_failing()
+        cases = [c for c in cases if c["id"] in failing]
+        if not cases:
+            sys.exit("Nothing to retest — no tests are currently failing.")
+    if getattr(args, "area", None):
         cases = [c for c in cases if c["area"] == args.area]
-    if args.test:
+    if getattr(args, "test", None):
         cases = [c for c in cases if c["id"] == args.test]
-    if args.tag:
+    if getattr(args, "tag", None):
         cases = [c for c in cases if args.tag in c.get("tags", [])]
     if not cases:
         sys.exit("No test cases match the given filters.")
 
-    run_dir = Path(".qwatch/runs") / datetime.now().strftime("%Y%m%d-%H%M%S")
+    run_dir = Path(".qwatch/runs") / datetime.now().strftime("%Y%m%d-%H%M%S-%f")
     run_dir.mkdir(parents=True)
     # each worker thread gets its own Playwright instance inside run_case
     # workers=0 → auto: I/O-bound (LLM round-trips), so 2x cores; capped by case count
     workers = cfg["run"]["workers"] or (os.cpu_count() or 2) * 2
+    past_runs = history.load()
+    known = history.known_issues()
     results = [None] * len(cases)
     with ThreadPoolExecutor(max_workers=min(workers, len(cases))) as ex:
         futs = {ex.submit(runner.run_case_with_retry, c, cfg, run_dir): i for i, c in enumerate(cases)}
         for done, fut in enumerate(as_completed(futs), 1):
             r = results[futs[fut]] = fut.result()
+            past = past_runs.get(r["id"], [])
+            r["status"] = history.classify(r["verdict"], r.get("error"), past)
+            if r["verdict"] != "pass" and r["id"] in known:
+                r["known"] = known[r["id"]]
+            if r["status"] == "new failure" and history.last_green(past):
+                r["last_green"] = history.last_green(past)
             tries = f", try {r['attempts']}" if r.get("attempts", 1) > 1 else ""
-            sev = f" [{r['severity']}]" if r.get("severity") else ""
-            print(f"[{done}/{len(cases)}] {r['id']}: {r['verdict'].upper()}{sev} ({r['duration']}s{tries}) — {r['reason']}")
+            print(f"[{done}/{len(cases)}] {r['id']}: {r['verdict'].upper()}{report.tags(r)} ({r['duration']}s{tries}) — {r['reason']}")
+
+    history.record(results, run_dir.name, runner.repo_commit(cfg["target"]["repo"]))
+    for r in results:
+        if r.get("last_green"):
+            runner.add_root_cause(r, cfg)
 
     report.write_json(results, run_dir, cfg)
     report.write_junit(results, run_dir)
@@ -74,12 +93,16 @@ def main():
     print(f"\n{report.summary_line(results)}{' — ' + u if u else ''} — {md}")
     if "html" in channels:
         print(f"HTML: {report.write_html(results, run_dir, cfg)}")
-    failed = [r for r in results if r["verdict"] != "pass"]
+    # known failures are reported but never alert or break the build — that's what the ledger is for
+    alerts = [r for r in results if r["verdict"] != "pass" and not r.get("known")]
     text = (f"QWatch: {report.summary_line(results)} on {cfg['target']['url']}\n"
-            + "".join(f"❌{' [' + r['severity'] + ']' if r.get('severity') else ''} {r['id']}: {r['reason']}\n" for r in failed)
+            + "".join(f"❌{report.tags(r)} {r['id']}: {r['reason']}\n"
+                      + (f"   ↳ suspected: {r['suspect']}\n" if r.get("suspect") else "") for r in alerts)
             + f"Full report: {md.resolve()}")
     notify.send(channels, cfg, text)
-    sys.exit(1 if failed else 0)
+    for tid in sorted(set(known) & {r["id"] for r in results if r["verdict"] == "pass"}):
+        print(f"NOTE: known issue '{tid}' passed — consider removing it from {history.KNOWN_PATH}")
+    sys.exit(1 if alerts else 0)
 
 
 if __name__ == "__main__":

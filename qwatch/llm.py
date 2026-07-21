@@ -27,12 +27,13 @@ def tool_loop(system, user, tools, cfg=DEFAULTS, max_steps=None, cl=None, usage=
     cl = cl or client(cfg)
     model, max_steps = cfg["model"], max_steps or cfg["max_steps"]
     schemas = [{"type": "function", "function": s} for s, _ in tools.values()]
+    tool_kw = {"tools": schemas} if schemas else {}  # providers reject an empty tools list
     msgs = [
         {"role": "system", "content": system},
         {"role": "user", "content": user},
     ]
     for _ in range(max_steps):
-        resp = cl.chat.completions.create(model=model, messages=msgs, tools=schemas)
+        resp = cl.chat.completions.create(model=model, messages=msgs, **tool_kw)
         u = getattr(resp, "usage", None)  # some providers omit usage
         if usage is not None and u:
             usage["prompt"] = usage.get("prompt", 0) + u.prompt_tokens

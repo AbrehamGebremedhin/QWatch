@@ -15,7 +15,7 @@ Effort: S = hours, M = a day or two, L = a week+.
 
 ---
 
-## Phase 0 — Housekeeping (do immediately)
+## Phase 0 — Housekeeping ✅ shipped
 
 | # | Item | Effort | Notes |
 |---|------|--------|-------|
@@ -23,7 +23,7 @@ Effort: S = hours, M = a day or two, L = a week+.
 | 0.2 | Plan-update id collision — if the update LLM moves a case to a new area, the old copy survives the merge (`planner.update`) | S | Dedupe merged plan by case id, new wins |
 | 0.3 | Email SMTP username hardcoded to `from_addr` (`notify.py`) | S | Optional `smtp_user` key, default `from_addr` |
 
-## Phase 1 — Evidence & judgment (analyst-grade runs)
+## Phase 1 — Evidence & judgment (analyst-grade runs) ✅ shipped
 
 The biggest quality-per-line win. A real analyst attaches evidence, not just an opinion.
 
@@ -35,7 +35,7 @@ The biggest quality-per-line win. A real analyst attaches evidence, not just an 
 | 1.4 | **Smoke/full tiers** — `tags` on cases, `--tag smoke` on run | S | Analysts prioritize under time pressure; CI wants a 3-min smoke |
 | 1.5 | **Verdict includes environment** — record app URL, browser version, timestamp per run | S | Bug reports need environment lines |
 
-## Phase 2 — Memory & discrimination (know the app's history)
+## Phase 2 — Memory & discrimination (know the app's history) ✅ shipped
 
 An analyst who forgets yesterday's run isn't an analyst. Prereq for flake detection,
 regression flagging, and issue dedupe.

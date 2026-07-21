@@ -19,8 +19,11 @@ def usage_line(results):
     return (f"{tok:,} tokens" + (f" (${dollars})" if dollars else "")) if tok else ""
 
 
-def _sev(r):
-    return f" ({r['severity']})" if r.get("severity") else ""
+def tags(r):
+    """' (severity, status, known issue)' — whichever of those the result carries."""
+    bits = [b for b in (r.get("severity"), r.get("status"),
+                        "known issue" if r.get("known") else "") if b]
+    return f" ({', '.join(bits)})" if bits else ""
 
 
 def write_markdown(results, run_dir, cfg):
@@ -32,11 +35,15 @@ def write_markdown(results, run_dir, cfg):
     for r in results:
         icon = "✅" if r["verdict"] == "pass" else "❌"
         tries = f" ({r['attempts']} tries)" if r.get("attempts", 1) > 1 else ""
-        lines.append(f"| {r['id']} | {r['area']} | {icon} {r['verdict']}{_sev(r)} | {r.get('duration', 0)}s{tries} | {r['reason']} |")
+        lines.append(f"| {r['id']} | {r['area']} | {icon} {r['verdict']}{tags(r)} | {r.get('duration', 0)}s{tries} | {r['reason']} |")
     for r in results:
         lines.append(f"\n## {r['id']}: {r['title']}\n\nExpected: {r['expected']}\n")
         if r.get("severity"):
             lines.append(f"Severity: **{r['severity']}**  \nActual: {r.get('actual') or r['reason']}\n")
+        if r.get("suspect"):
+            lines.append(f"Suspected cause: {r['suspect']}\n")
+        if r.get("known"):
+            lines.append(f"Known issue: {r['known']}\n")
         for i, s in enumerate(r["steps"], 1):
             shot = f" ([shot](shots/{r['id']}/{s['screenshot']}))" if s["screenshot"] else ""
             lines.append(f"{i}. `{s['action']}` {s['args']} → {s['result']}{shot}")
@@ -58,7 +65,7 @@ def write_html(results, run_dir, cfg):
 
     rows = "".join(
         f"<tr class={r['verdict']}><td>{html.escape(r['id'])}</td><td>{html.escape(r['area'])}</td>"
-        f"<td>{r['verdict']}{html.escape(_sev(r))}</td><td>{html.escape(r['reason'])}</td></tr>" for r in results)
+        f"<td>{r['verdict']}{html.escape(tags(r))}</td><td>{html.escape(r['reason'])}</td></tr>" for r in results)
     details = ""
     for r in results:
         steps = "".join(
@@ -66,7 +73,7 @@ def write_html(results, run_dir, cfg):
             f"{html.escape(s['result'])}{img(r['id'], s['screenshot']) if s['screenshot'] else ''}</li>"
             for s in r["steps"])
         issues = "".join(f"<li>{html.escape(e)}</li>" for e in r.get("evidence", []))
-        details += (f"<details><summary>{r['verdict'].upper()}{html.escape(_sev(r))} — {html.escape(r['id'])}: "
+        details += (f"<details><summary>{r['verdict'].upper()}{html.escape(tags(r))} — {html.escape(r['id'])}: "
                     f"{html.escape(r['title'])}</summary><ol>{steps}</ol>"
                     + (f"<p><b>Issues detected:</b></p><ul>{issues}</ul>" if issues else "")
                     + "</details>")

@@ -21,6 +21,7 @@ uv run qwatch run                      # run every test, write .qwatch/runs/<ts>
 uv run qwatch run --area auth          # only one area
 uv run qwatch run --test login-works   # only one test
 uv run qwatch run --tag smoke          # only the critical-path cases
+uv run qwatch retest                   # re-run only what's currently failing
 uv run qwatch run --area checkout --changes "rewrote coupon validation to server-side"
                                        # update plan for that area first, then run it
 ```
@@ -28,6 +29,13 @@ uv run qwatch run --area checkout --changes "rewrote coupon validation to server
 Reports: `report.md` + `results.json` + screenshots always; add `"html"`, `"telegram"`,
 `"slack"`, `"discord"`, `"email"` to `channels` in qwatch.toml for more (secrets via env
 vars — see qwatch.toml.example). Edit `.qwatch/testplan.json` by hand freely; it's yours.
+
+QWatch remembers past runs in `.qwatch/history.json` and labels every failure
+*new failure*, *still failing (n runs)*, or *flaky* — and, for new failures on a local
+git repo, adds a suspected cause from the diff since the test last passed. To silence a
+failure you've already filed, list it in `.qwatch/known-issues.json`:
+`[{"id": "checkout-works", "note": "filed #123"}]` — it stays in reports but stops
+alerting and no longer fails the exit code.
 
 ## Check
 
