@@ -8,11 +8,13 @@ from . import llm
 DEFAULTS = {
     "target": {"repo": "", "url": "", "requirements": ""},
     "llm": llm.DEFAULTS,
-    "browser": {"headless": True, "init_script": ""},
+    "browser": {"headless": True, "init_script": "", "a11y": False},
     "run": {"workers": 0, "retries": 2},
     "report": {"channels": ["markdown"], "signoff": False},
     "notify": {},
     "issues": {"repo": ""},
+    "matrix": {"browsers": ["chromium"], "viewports": ["desktop"]},
+    "hooks": {"setup": "", "teardown": ""},
 }
 
 

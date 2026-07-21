@@ -1,24 +1,48 @@
 """Playwright browser exposed as LLM tools. Text-only model: pages are read as
 aria snapshots; screenshots are captured per step for the human report."""
 
-from urllib.parse import urljoin
+from urllib.parse import urljoin, urlparse
 
 from playwright.sync_api import sync_playwright
 
 SNAPSHOT_LIMIT = 12000
+VIEWPORTS = {"desktop": {"width": 1280, "height": 800},
+             "mobile": {"width": 390, "height": 844}}
+
+# Native, dependency-free a11y heuristic — the highest-signal WCAG failures, no axe-core vendored.
+# ponytail: covers missing alt / unlabelled controls / nameless buttons; swap in axe if depth is needed.
+_A11Y_JS = r"""() => {
+  const out = [];
+  for (const img of document.querySelectorAll('img'))
+    if (!img.hasAttribute('alt')) out.push('a11y: <img> missing alt (' + (img.getAttribute('src')||'').slice(0,50) + ')');
+  for (const el of document.querySelectorAll('input:not([type=hidden]),select,textarea')) {
+    const id = el.getAttribute('id');
+    const labelled = (id && document.querySelector('label[for="'+(window.CSS&&CSS.escape?CSS.escape(id):id)+'"]'))
+      || el.closest('label') || el.getAttribute('aria-label') || el.getAttribute('aria-labelledby') || el.getAttribute('title');
+    if (!labelled) out.push('a11y: form control without a label (' + (el.getAttribute('name')||id||el.tagName.toLowerCase()) + ')');
+  }
+  for (const el of document.querySelectorAll('button, a[href]')) {
+    const name = (el.textContent||'').trim() || el.getAttribute('aria-label') || el.getAttribute('title');
+    if (!name) out.push('a11y: ' + el.tagName.toLowerCase() + ' without an accessible name');
+  }
+  return out;
+}"""
 
 
 class Browser:
-    def __init__(self, base_url, shots_dir, headless=True, init_script=""):
+    def __init__(self, base_url, shots_dir, headless=True, init_script="",
+                 engine="chromium", viewport=None, a11y=False):
         self.base_url = base_url
         self.shots_dir = shots_dir
         self.steps = []  # [{action, args, result, screenshot}]
         self.evidence = []  # console/page errors + failed requests, surfaced in snapshots
+        self.visited = []  # ordered unique URL paths exercised, for the coverage map
         self._evi_seen = 0
+        self._a11y = a11y
         self._pw = sync_playwright().start()
-        self._browser = self._pw.chromium.launch(headless=headless)
-        self.version = f"chromium {self._browser.version}"
-        self.page = self._browser.new_page()
+        self._browser = getattr(self._pw, engine).launch(headless=headless)
+        self.version = f"{engine} {self._browser.version}"
+        self.page = self._browser.new_page(viewport=VIEWPORTS[viewport] if viewport else None)
         if init_script:  # runs before app JS on every navigation, e.g. to seed an auth token
             self.page.add_init_script(init_script)
         self.page.on("console", lambda m: self._note(f"console error: {m.text}") if m.type == "error" else None)
@@ -45,6 +69,15 @@ class Browser:
 
     def _snapshot(self):
         self.page.wait_for_load_state()
+        path = urlparse(self.page.url).path or "/"
+        if path not in self.visited:
+            self.visited.append(path)
+        if self._a11y:
+            try:
+                for v in self.page.evaluate(_A11Y_JS):
+                    self._note(v)
+            except Exception:
+                pass  # a11y is best-effort; never break a test over it
         tree = self.page.locator("body").aria_snapshot()
         if len(tree) > SNAPSHOT_LIMIT:
             tree = tree[:SNAPSHOT_LIMIT] + "\n... (page truncated)"

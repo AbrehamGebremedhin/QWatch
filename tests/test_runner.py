@@ -13,6 +13,7 @@ class FakeBrowser:
     def __init__(self, *a, **kw):
         self.steps = [{"action": "goto", "args": "/", "result": "URL: /", "screenshot": None}]
         self.evidence = ["HTTP 500: GET /api/x"]
+        self.visited = ["/", "/api/x"]
         self.version = "chromium fake"
 
     def __enter__(self):
@@ -78,6 +79,24 @@ def test_steps_survive_loop_crash(browserless, monkeypatch, cfg, tmp_path):
     r = runner.run_case(CASE, cfg, tmp_path)
     assert r["verdict"] == "fail" and r["error"]
     assert r["steps"][0]["action"] == "goto"
+
+
+# -- browser/viewport matrix --------------------------------------------------
+
+def test_expand_matrix_single_combo_is_passthrough(cfg):
+    out = runner.expand_matrix([{"id": "a", "area": "x"}, {"id": "b", "area": "y"}], cfg)
+    assert [c["id"] for c in out] == ["a", "b"]  # ids stay bare -> history unchanged
+    assert out[0]["_engine"] == "chromium" and out[0]["_viewport"] == "desktop"
+
+
+def test_expand_matrix_fans_out_and_suffixes_ids(cfg):
+    cfg["matrix"] = {"browsers": ["chromium", "firefox"], "viewports": ["desktop", "mobile"]}
+    out = runner.expand_matrix([{"id": "a", "area": "x"}], cfg)
+    assert {c["id"] for c in out} == {"a@chromium-desktop", "a@chromium-mobile",
+                                      "a@firefox-desktop", "a@firefox-mobile"}
+    assert {(c["_engine"], c["_viewport"]) for c in out} == {
+        ("chromium", "desktop"), ("chromium", "mobile"),
+        ("firefox", "desktop"), ("firefox", "mobile")}
 
 
 # -- exploratory mode ---------------------------------------------------------

@@ -26,10 +26,23 @@ max_steps = 30                       # per-test browser action cap
 
 [browser]
 headless = true
+# a11y = true                        # scan each page for basic WCAG issues (missing alt, unlabelled
+                                      # inputs, nameless buttons) — surfaced as findings, no extra deps
 # Optional JS run before app code on every page load — e.g. seed a session token so
 # tests skip an un-automatable OAuth login. Cases with "preauth": false in the test
 # plan (e.g. login tests) get a clean browser without it.
 # init_script = "localStorage.setItem('token', '...')"
+
+[matrix]
+# Fan every test across engines × viewports. One of each (the default) = a single run with
+# bare test ids; add more and each variant runs separately as id@engine-viewport.
+browsers = ["chromium"]              # any of: chromium, firefox, webkit (run `playwright install` for extras)
+viewports = ["desktop"]              # desktop (1280x800) and/or mobile (390x844)
+
+[hooks]
+# Shell commands to seed/reset test data around a run. teardown always runs, even on failure.
+setup = ""                           # e.g. "python seed_db.py"
+teardown = ""                        # e.g. "python reset_db.py"
 
 [run]
 workers = 0                          # parallel browsers; 0 = auto (2x CPU cores)

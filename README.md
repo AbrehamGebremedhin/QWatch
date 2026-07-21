@@ -46,6 +46,11 @@ and the plan links each case to a requirement with a coverage matrix in the repo
 "owner/name"` (with a `GITHUB_TOKEN`) to auto-file a GitHub issue for each new failure,
 deduped against ones QWatch already opened.
 
+Coverage extras: `[matrix]` fans every test across browser engines (chromium/firefox/webkit)
+and viewports (desktop/mobile); `[browser] a11y = true` flags basic accessibility issues on
+each page; `[hooks] setup`/`teardown` run shell commands to seed and reset test data around a
+run. The report lists which URL paths were exercised.
+
 ## Check
 
 ```sh

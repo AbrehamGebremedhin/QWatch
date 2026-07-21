@@ -1,5 +1,6 @@
 import argparse
 import os
+import subprocess
 import sys
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from datetime import datetime
@@ -52,12 +53,16 @@ def main():
     run_dir.mkdir(parents=True)
     known = history.known_issues()
 
-    if args.cmd == "explore":
-        results = runner.explore(cfg, run_dir, args.area)
-        for r in results:
-            print(f"  {r['verdict'].upper()}{report.tags(r)}: {r['title']} — {r['reason']}")
-    else:
-        results = _run_cases(args, cfg, run_dir, known)
+    _hook(cfg, "setup")
+    try:
+        if args.cmd == "explore":
+            results = runner.explore(cfg, run_dir, args.area)
+            for r in results:
+                print(f"  {r['verdict'].upper()}{report.tags(r)}: {r['title']} — {r['reason']}")
+        else:
+            results = _run_cases(args, cfg, run_dir, known)
+    finally:
+        _hook(cfg, "teardown")  # always tears down test data, even if the run blew up
 
     report.write_json(results, run_dir, cfg)
     report.write_junit(results, run_dir)
@@ -86,6 +91,17 @@ def main():
     sys.exit(1 if alerts else 0)
 
 
+def _hook(cfg, name):
+    """Run an optional [hooks] setup/teardown shell command (seed/reset test data)."""
+    cmd = cfg.get("hooks", {}).get(name, "")
+    if not cmd:
+        return
+    print(f"[hooks] {name}: {cmd}")
+    rc = subprocess.run(cmd, shell=True).returncode
+    if rc != 0:
+        print(f"[hooks] {name} exited {rc}")
+
+
 def _run_cases(args, cfg, run_dir, known):
     """Plan-driven run/retest: filter the plan, execute in parallel, classify against history."""
     area = getattr(args, "area", None)
@@ -108,6 +124,7 @@ def _run_cases(args, cfg, run_dir, known):
         cases = [c for c in cases if args.tag in c.get("tags", [])]
     if not cases:
         sys.exit("No test cases match the given filters.")
+    cases = runner.expand_matrix(cases, cfg)  # fan out across browser engines × viewports
 
     # each worker thread gets its own Playwright instance inside run_case
     # workers=0 → auto: I/O-bound (LLM round-trips), so 2x cores; capped by case count

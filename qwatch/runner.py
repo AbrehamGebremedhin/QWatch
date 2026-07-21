@@ -26,6 +26,22 @@ severity and actual are for failures only — severity rates user impact: blocke
 unusable, major = feature broken, minor = wrong but usable, cosmetic = visual/text only."""
 
 
+def expand_matrix(cases, cfg):
+    """Fan each case out across the configured browser engines × viewports. A single-combo
+    matrix (the default) returns the cases untouched with bare ids; multi-combo runs suffix
+    the id with @engine-viewport so history, shots, and reports stay distinct per variant."""
+    m = cfg.get("matrix", {})
+    engines, viewports = m.get("browsers") or ["chromium"], m.get("viewports") or ["desktop"]
+    if len(engines) == 1 and len(viewports) == 1:
+        return [dict(c, _engine=engines[0], _viewport=viewports[0]) for c in cases]
+    out = []
+    for c in cases:
+        for e in engines:
+            for v in viewports:
+                out.append(dict(c, id=f"{c['id']}@{e}-{v}", _engine=e, _viewport=v))
+    return out
+
+
 def run_case(case, cfg, run_dir):
     shots = run_dir / "shots" / case["id"]
     shots.mkdir(parents=True, exist_ok=True)
@@ -40,7 +56,9 @@ def run_case(case, cfg, run_dir):
     t0 = time.monotonic()
     try:
         with Browser(cfg["target"]["url"], shots, headless=cfg["browser"]["headless"],
-                     init_script=init_script) as b:
+                     init_script=init_script, engine=case.get("_engine", "chromium"),
+                     viewport=case.get("_viewport") if case.get("_viewport") != "desktop" else None,
+                     a11y=cfg["browser"].get("a11y", False)) as b:
             try:
                 reply = llm.tool_loop(RUN_SYSTEM, user, b.tools(), cfg["llm"], usage=usage)
                 if reply is None:
@@ -57,6 +75,7 @@ def run_case(case, cfg, run_dir):
                 result["steps"] = b.steps
                 result["evidence"] = b.evidence
                 result["browser"] = b.version
+                result["visited"] = b.visited
     except Exception as e:
         result.update(verdict="fail", error=True, reason=f"Runner error: {e}")
     result["duration"] = round(time.monotonic() - t0, 1)
@@ -87,16 +106,17 @@ def explore(cfg, run_dir, area=None):
     shots.mkdir(parents=True, exist_ok=True)
     focus = f"\nConcentrate on the '{area}' area of the app." if area else ""
     user = (f"Site base URL: {cfg['target']['url']}{focus}\n\nStart exploring now with goto '/'.")
-    usage, findings, evidence, steps = {}, [], [], []
+    usage, findings, evidence, steps, visited = {}, [], [], [], []
     try:
         with Browser(cfg["target"]["url"], shots, headless=cfg["browser"]["headless"],
-                     init_script=cfg["browser"].get("init_script", "")) as b:
+                     init_script=cfg["browser"].get("init_script", ""),
+                     a11y=cfg["browser"].get("a11y", False)) as b:
             try:
                 reply = llm.tool_loop(EXPLORE_SYSTEM, user, b.tools(), cfg["llm"],
                                       max_steps=cfg["llm"]["max_steps"] * 2, usage=usage)
                 findings = llm.parse_json_reply(reply) if reply else []
             finally:
-                evidence, steps = b.evidence, b.steps
+                evidence, steps, visited = b.evidence, b.steps, b.visited
     except Exception as e:
         findings = [{"title": "Exploration crashed", "severity": "major", "detail": str(e)}]
     results = []
@@ -105,13 +125,13 @@ def explore(cfg, run_dir, area=None):
                         "title": f.get("title", "finding"), "expected": "no anomalies",
                         "verdict": "fail", "severity": f.get("severity", "minor"),
                         "reason": f.get("detail", ""), "actual": f.get("detail", ""),
-                        "steps": steps, "evidence": evidence,
+                        "steps": steps, "evidence": evidence, "visited": visited,
                         "duration": 0, "tokens": usage, "cost": llm.cost(usage, cfg["llm"])})
     if not results:  # a clean sweep is itself a reportable pass
         results = [{"id": "explore-clean", "area": area or "explore",
                     "title": "Exploratory sweep — no anomalies found", "expected": "no anomalies",
                     "verdict": "pass", "reason": f"Explored the app across {len(steps)} actions, nothing flagged.",
-                    "steps": steps, "evidence": evidence,
+                    "steps": steps, "evidence": evidence, "visited": visited,
                     "duration": 0, "tokens": usage, "cost": llm.cost(usage, cfg["llm"])}]
     return results
 

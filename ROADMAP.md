@@ -58,15 +58,15 @@ regression flagging, and issue dedupe.
 | 3.4 | **Release sign-off memo** — after a run, LLM writes a short QA summary: build health, defect trends vs last run, risk areas, ship/no-ship recommendation | S | One extra LLM call over history + results; the weekly quality summary a senior analyst owes the team |
 | 3.5 | **Plan review flow** — `qwatch plan --review` writes `testplan.proposed.json` and prints it, leaving the live plan untouched until you adopt it | S | Human-in-the-loop planning, CI-safe (non-interactive); no silent clobber of a curated plan |
 
-## Phase 4 — Coverage & matrix
+## Phase 4 — Coverage & matrix ✅ shipped (except 4.4, deferred)
 
 | # | Item | Effort | Notes |
 |---|------|--------|-------|
-| 4.1 | **Browser/viewport matrix** — run cases across chromium/firefox/webkit × desktop/mobile presets | M | Playwright already ships all three; config `[matrix]` |
-| 4.2 | **Coverage map** — routes/pages discovered (from plan exploration + explore mode) vs routes exercised by tests; report the gap | M | Answers "what are we NOT testing" — the analyst's coverage instinct |
-| 4.3 | **Accessibility scan** — inject axe-core on visited pages during runs; violations attached as findings | M | Injected script, no new Python dep |
-| 4.4 | **Visual regression** — baseline screenshots per step, pixel-diff on later runs, flag drift | L | Needs baseline mgmt + diff tolerance; do after matrix stabilizes |
-| 4.5 | **Test data hooks** — optional per-area setup/teardown shell commands (seed accounts, reset DB) | S | Analysts manage test data; config keys + subprocess |
+| 4.1 | **Browser/viewport matrix** ✅ — `[matrix] browsers × viewports`; multi-combo suffixes ids `@engine-viewport` so history/shots/reports stay per-variant | M | Single combo = unchanged bare ids |
+| 4.2 | **Coverage map** ✅ (partial) — report lists the unique URL paths a run exercised | M | Exercised-set only; the untested-routes *gap* needs a crawled route inventory to diff against — deferred until explore persists one |
+| 4.3 | **Accessibility scan** ✅ — `[browser] a11y = true`; native JS heuristic (missing alt / unlabelled controls / nameless buttons) surfaced as findings | M | Went dependency-free instead of vendoring 500KB axe-core + CDN/CSP risk; swap in axe if depth is needed |
+| 4.4 | **Visual regression** — baseline screenshots per step, pixel-diff on later runs, flag drift | L | **Deferred.** Baseline storage + per-step diff tolerance + a review/approve loop is a project on its own, and pixel-diffing aria-snapshot-driven tests is low ROI until there's real usage asking for it. Revisit post-launch. |
+| 4.5 | **Test data hooks** ✅ — `[hooks] setup`/`teardown` shell commands; teardown always runs (even on crash) | S | Global, not per-area (YAGNI); per-area is the upgrade path if a customer needs it |
 
 ## Phase 5 — SaaS platform (separate service repo; engine stays a CLI)
 

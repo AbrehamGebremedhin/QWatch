@@ -26,6 +26,16 @@ def tags(r):
     return f" ({', '.join(bits)})" if bits else ""
 
 
+def _coverage(results):
+    """Unique URL paths the run actually exercised — the 'what did we touch' half of coverage."""
+    paths = sorted({p for r in results for p in r.get("visited", [])})
+    if not paths:
+        return []
+    # ponytail: exercised set only; the untested-routes gap needs a crawled route inventory (explore) to diff against
+    return [f"\n### Coverage — {len(paths)} paths exercised",
+            ", ".join(f"`{p}`" for p in paths)]
+
+
 def _traceability(results):
     """Requirement → covering tests matrix; empty unless cases carry a 'requirement' field."""
     reqs = {}
@@ -52,6 +62,7 @@ def write_markdown(results, run_dir, cfg):
         tries = f" ({r['attempts']} tries)" if r.get("attempts", 1) > 1 else ""
         lines.append(f"| {r['id']} | {r['area']} | {icon} {r['verdict']}{tags(r)} | {r.get('duration', 0)}s{tries} | {r['reason']} |")
     lines += _traceability(results)
+    lines += _coverage(results)
     for r in results:
         lines.append(f"\n## {r['id']}: {r['title']}\n\nExpected: {r['expected']}\n")
         if r.get("severity"):

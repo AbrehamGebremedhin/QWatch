@@ -26,6 +26,16 @@ def test_traceability_empty_without_requirements():
     assert report._traceability(RESULTS) == []
 
 
+def test_coverage_lists_unique_exercised_paths():
+    out = "\n".join(report._coverage([{"visited": ["/", "/login"]}, {"visited": ["/", "/cart"]}]))
+    assert "3 paths exercised" in out
+    assert "`/login`" in out and "`/cart`" in out
+
+
+def test_coverage_empty_without_visits():
+    assert report._coverage([{"id": "a"}]) == []
+
+
 def test_traceability_groups_and_marks_coverage():
     rs = [{"id": "a", "verdict": "pass", "requirement": "REQ-1"},
           {"id": "b", "verdict": "fail", "requirement": "REQ-1"},

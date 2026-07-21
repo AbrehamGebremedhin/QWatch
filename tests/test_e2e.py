@@ -143,6 +143,36 @@ def test_plan_review_writes_proposed_not_live(tmp_path, monkeypatch, capsys):
     assert "Proposed" in capsys.readouterr().out
 
 
+def test_hook_runs_command_and_reports_nonzero(monkeypatch, capsys):
+    calls = []
+    monkeypatch.setattr(cli.subprocess, "run",
+                        lambda cmd, shell: calls.append(cmd) or type("R", (), {"returncode": 3})())
+    cli._hook({"hooks": {"setup": "seed.sh"}}, "setup")
+    assert calls == ["seed.sh"] and "exited 3" in capsys.readouterr().out
+
+
+def test_hook_noop_when_unset(monkeypatch):
+    monkeypatch.setattr(cli.subprocess, "run", lambda *a, **k: pytest.fail("should not run"))
+    cli._hook({"hooks": {"setup": ""}}, "setup")  # empty -> no subprocess
+    cli._hook({}, "teardown")  # missing section -> no subprocess
+
+
+def test_teardown_runs_even_when_run_blows_up(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    (tmp_path / "qwatch.toml").write_text(
+        '[target]\nrepo = "."\nurl = "http://x/"\n[hooks]\nteardown = "reset"\n')
+    def boom(*a):
+        raise RuntimeError("run exploded")
+    monkeypatch.setattr(cli.runner, "explore", boom)
+    ran = []
+    monkeypatch.setattr(cli.subprocess, "run",
+                        lambda cmd, shell: ran.append(cmd) or type("R", (), {"returncode": 0})())
+    monkeypatch.setattr(sys, "argv", ["qwatch", "explore"])
+    with pytest.raises(RuntimeError):
+        cli.main()
+    assert "reset" in ran  # finally-block teardown fired despite the crash
+
+
 def test_run_filter_no_match_exits(tmp_path, monkeypatch):
     monkeypatch.chdir(tmp_path)
     (tmp_path / "qwatch.toml").write_text('[target]\nrepo = "."\nurl = "http://x/"\n')
