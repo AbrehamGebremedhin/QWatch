@@ -60,3 +60,12 @@ def test_snapshot_truncated_on_huge_page(tools):
 def test_missing_element_raises(tools):
     with pytest.raises(Exception):
         tools["click"]("button", "Nonexistent")
+
+
+def test_evidence_captured_and_surfaced(b, tools):
+    out = tools["goto"]("/err.html") + tools["wait"](0.5)
+    assert any("console error: boom" in e for e in b.evidence)
+    assert any("HTTP 404" in e and "missing-endpoint" in e for e in b.evidence)
+    assert "ISSUES DETECTED" in out
+    # already-reported evidence is not repeated in later snapshots
+    assert "ISSUES DETECTED" not in tools["snapshot"]()

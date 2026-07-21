@@ -68,6 +68,9 @@ def site(tmp_path_factory):
     (root / "big.html").write_text(
         "<!doctype html><title>Big</title>"
         + "".join(f"<p>paragraph {i} {'x' * 80}</p>" for i in range(400)))
+    (root / "err.html").write_text(
+        "<!doctype html><title>Err</title><p>err page</p>"
+        "<script>console.error('boom'); fetch('/missing-endpoint');</script>")
     srv = ThreadingHTTPServer(("127.0.0.1", 0), partial(_Quiet, directory=str(root)))
     threading.Thread(target=srv.serve_forever, daemon=True).start()
     yield f"http://127.0.0.1:{srv.server_address[1]}/"

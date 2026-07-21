@@ -13,11 +13,17 @@ class Browser:
         self.base_url = base_url
         self.shots_dir = shots_dir
         self.steps = []  # [{action, args, result, screenshot}]
+        self.evidence = []  # console/page errors + failed requests, surfaced in snapshots
+        self._evi_seen = 0
         self._pw = sync_playwright().start()
         self._browser = self._pw.chromium.launch(headless=headless)
         self.page = self._browser.new_page()
         if init_script:  # runs before app JS on every navigation, e.g. to seed an auth token
             self.page.add_init_script(init_script)
+        self.page.on("console", lambda m: self._note(f"console error: {m.text}") if m.type == "error" else None)
+        self.page.on("pageerror", lambda e: self._note(f"page error: {e}"))
+        self.page.on("response", lambda r: self._note(f"HTTP {r.status}: {r.request.method} {r.url}") if r.status >= 400 else None)
+        self.page.on("requestfailed", lambda r: self._note(f"request failed: {r.method} {r.url} ({r.failure})"))
 
     def close(self):
         self._browser.close()
@@ -31,12 +37,19 @@ class Browser:
 
     # -- internals ---------------------------------------------------------
 
+    def _note(self, line):
+        # ponytail: cap + exact-dupe skip is enough to stop a failing poll loop flooding the transcript
+        if line not in self.evidence and len(self.evidence) < 100:
+            self.evidence.append(line)
+
     def _snapshot(self):
         self.page.wait_for_load_state()
         tree = self.page.locator("body").aria_snapshot()
         if len(tree) > SNAPSHOT_LIMIT:
             tree = tree[:SNAPSHOT_LIMIT] + "\n... (page truncated)"
-        return f"URL: {self.page.url}\nTITLE: {self.page.title()}\n{tree}"
+        new, self._evi_seen = self.evidence[self._evi_seen:], len(self.evidence)
+        issues = "\nISSUES DETECTED:\n" + "\n".join(new) if new else ""
+        return f"URL: {self.page.url}\nTITLE: {self.page.title()}\n{tree}{issues}"
 
     def _locate(self, role, name):
         return self.page.get_by_role(role, name=name).first

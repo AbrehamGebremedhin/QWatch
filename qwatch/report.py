@@ -25,6 +25,9 @@ def write_markdown(results, run_dir, cfg):
         for i, s in enumerate(r["steps"], 1):
             shot = f" ([shot](shots/{r['id']}/{s['screenshot']}))" if s["screenshot"] else ""
             lines.append(f"{i}. `{s['action']}` {s['args']} → {s['result']}{shot}")
+        if r.get("evidence"):
+            lines.append("\nIssues detected:")
+            lines += [f"- {e}" for e in r["evidence"]]
     path = run_dir / "report.md"
     path.write_text("\n".join(lines), encoding="utf-8")
     return path
@@ -47,8 +50,11 @@ def write_html(results, run_dir, cfg):
             f"<li><code>{html.escape(s['action'])}</code> {html.escape(str(s['args']))} → "
             f"{html.escape(s['result'])}{img(r['id'], s['screenshot']) if s['screenshot'] else ''}</li>"
             for s in r["steps"])
+        issues = "".join(f"<li>{html.escape(e)}</li>" for e in r.get("evidence", []))
         details += (f"<details><summary>{r['verdict'].upper()} — {html.escape(r['id'])}: "
-                    f"{html.escape(r['title'])}</summary><ol>{steps}</ol></details>")
+                    f"{html.escape(r['title'])}</summary><ol>{steps}</ol>"
+                    + (f"<p><b>Issues detected:</b></p><ul>{issues}</ul>" if issues else "")
+                    + "</details>")
     doc = f"""<!doctype html><meta charset="utf-8"><title>QWatch {run_dir.name}</title>
 <style>body{{font-family:system-ui;max-width:60rem;margin:2rem auto;padding:0 1rem}}
 table{{border-collapse:collapse;width:100%}}td,th{{border:1px solid #ccc;padding:.4rem}}

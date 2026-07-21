@@ -12,6 +12,10 @@ The page is given to you as an accessibility tree (roles + accessible names). Yo
 Execute the steps, verifying as you go. If an element is missing, take one snapshot to re-check,
 then judge. Be decisive — do not wander off the test case.
 
+Console errors, page errors, and failed network requests appear in snapshots under
+ISSUES DETECTED. Weigh them in your verdict and cite them in the reason when relevant —
+a page can look correct while a request behind it failed.
+
 When done, reply (no tool call) with ONLY JSON:
 {"verdict": "pass" | "fail", "reason": "one or two sentences citing what you observed"}"""
 
@@ -41,6 +45,7 @@ def run_case(case, cfg, run_dir):
                     result["reason"] = verdict.get("reason", str(verdict))
             finally:
                 result["steps"] = b.steps
+                result["evidence"] = b.evidence
     except Exception as e:
         result.update(verdict="fail", error=True, reason=f"Runner error: {e}")
     result["duration"] = round(time.monotonic() - t0, 1)

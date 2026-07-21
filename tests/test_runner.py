@@ -12,6 +12,7 @@ CASE = {"id": "t1", "area": "auth", "title": "t", "steps": ["go"], "expected": "
 class FakeBrowser:
     def __init__(self, *a, **kw):
         self.steps = [{"action": "goto", "args": "/", "result": "URL: /", "screenshot": None}]
+        self.evidence = ["HTTP 500: GET /api/x"]
 
     def __enter__(self):
         return self
@@ -34,6 +35,7 @@ def test_pass_verdict_parsed(browserless, monkeypatch, cfg, tmp_path):
     r = runner.run_case(CASE, cfg, tmp_path)
     assert r["verdict"] == "pass" and r["reason"] == "saw it"
     assert r["steps"][0]["action"] == "goto"
+    assert r["evidence"] == ["HTTP 500: GET /api/x"]
     assert "duration" in r and not r.get("error")
 
 
