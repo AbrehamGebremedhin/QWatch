@@ -160,6 +160,7 @@ def update(cfg, changes, area=None):
                           cfg["llm"], max_steps=60)
     new_scope = llm.parse_json_reply(reply)
     touched = {c["area"] for c in new_scope} | ({area} if area else set())
-    merged = [c for c in cases if c["area"] not in touched] + new_scope
+    new_ids = {c["id"] for c in new_scope}  # a case the model moved to a new area must not survive in its old one
+    merged = [c for c in cases if c["area"] not in touched and c["id"] not in new_ids] + new_scope
     save_plan(merged)
     return new_scope

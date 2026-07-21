@@ -1,0 +1,93 @@
+# QWatch Roadmap
+
+Positioning: **an AI QA analyst, not a test runner.** A real analyst doesn't just execute
+steps and say pass/fail — they gather evidence, write reproducible bug reports, triage
+severity, know the app's history, tell a flake from a regression, and sign off on releases.
+Every phase below moves QWatch closer to that, and the SaaS wraps the engine, never
+replaces it.
+
+Competitive note: Octomind/Momentic/QA Wolf/Ranger differentiate on autonomous
+exploration, self-healing tests, and evidence-rich reports. QWatch's edge to protect:
+tiny portable engine, artifacts the customer owns (plan JSON, markdown/JUnit reports),
+any OpenAI-compatible LLM (COGS control).
+
+Effort: S = hours, M = a day or two, L = a week+.
+
+---
+
+## Phase 0 — Housekeeping (do immediately)
+
+| # | Item | Effort | Notes |
+|---|------|--------|-------|
+| 0.1 | Fix README "Check" section — `test_llm.py`/`test_queue.py` are gone; it's `uv run pytest` | S | Doc drift from the pytest migration |
+| 0.2 | Plan-update id collision — if the update LLM moves a case to a new area, the old copy survives the merge (`planner.update`) | S | Dedupe merged plan by case id, new wins |
+| 0.3 | Email SMTP username hardcoded to `from_addr` (`notify.py`) | S | Optional `smtp_user` key, default `from_addr` |
+
+## Phase 1 — Evidence & judgment (analyst-grade runs)
+
+The biggest quality-per-line win. A real analyst attaches evidence, not just an opinion.
+
+| # | Item | Effort | Notes |
+|---|------|--------|-------|
+| 1.1 | **Passive evidence capture** — collect console errors, page crashes, and failed/4xx/5xx network responses on Playwright events during every test; feed them into the verdict prompt and reports | M | Few lines in `Browser`; the model currently can't see a silent 500 |
+| 1.2 | **Structured bug reports** — on fail, emit a real bug report: repro steps (already recorded), expected vs actual, severity (blocker/major/minor/cosmetic), evidence (screenshots + console/network from 1.1) | M | Mostly a verdict-schema + prompt change in `runner.py` |
+| 1.3 | **Token & cost metering** — count tokens per `tool_loop` call, price per model, report cost per test / per run | M | In `llm.py`; also the billing basis for the SaaS (Phase 5) |
+| 1.4 | **Smoke/full tiers** — `tags` on cases, `--tag smoke` on run | S | Analysts prioritize under time pressure; CI wants a 3-min smoke |
+| 1.5 | **Verdict includes environment** — record app URL, browser version, timestamp per run | S | Bug reports need environment lines |
+
+## Phase 2 — Memory & discrimination (know the app's history)
+
+An analyst who forgets yesterday's run isn't an analyst. Prereq for flake detection,
+regression flagging, and issue dedupe.
+
+| # | Item | Effort | Notes |
+|---|------|--------|-------|
+| 2.1 | **Run history index** — `.qwatch/history.json`: per test id, rolling record of verdicts/durations/costs across runs | M | `results.json` already exists per run; this is the cross-run index |
+| 2.2 | **Failure classification** — using history: *new failure* (was green), *still failing* (known), *flaky* (alternating), *infra* (already tracked). Shown in reports and notifications | M | The single most analyst-like judgment: defect vs environment vs flake |
+| 2.3 | **`qwatch retest`** — re-run only the last run's failures | S | The fix-verify loop every analyst runs |
+| 2.4 | **Root-cause hints** — on a *new* failure, feed `git diff` since the last green run to the LLM for a suspected-cause note in the bug report | M | Needs target repo git access; local repos first |
+| 2.5 | **Known-issues ledger** — `.qwatch/known-issues.json`; expected failures marked `known` and excluded from alerts until they change | S | Stops alert fatigue; analysts don't re-report filed bugs |
+
+## Phase 3 — Analyst behaviors (new modes)
+
+| # | Item | Effort | Notes |
+|---|------|--------|-------|
+| 3.1 | **Exploratory mode** — `qwatch explore [--area]`: no script; the agent wanders the app hunting anomalies (dead links, console errors, error pages, stuck states), reports findings as bug candidates | M | Reuses `tool_loop` + Browser + Phase 1 evidence; competitors' headline feature |
+| 3.2 | **Requirements ingestion** — planner also reads specs/user stories/acceptance criteria (docs dir, or pasted); each case links `requirement`; report shows a traceability matrix | M | Analysts test against requirements, not just code |
+| 3.3 | **Auto-file issues** — open a GitHub issue per *new* failure with the Phase 1 bug report; dedupe via the known-issues ledger; close-verify via retest | M | `gh`/REST; Jira later if customers pull |
+| 3.4 | **Release sign-off memo** — after a run, LLM writes a short QA summary: build health, defect trends vs last run, risk areas, ship/no-ship recommendation | S | One extra LLM call over history + results; the weekly quality summary a senior analyst owes the team |
+| 3.5 | **Plan review flow** — `qwatch plan --review`: print proposed plan, accept/edit before saving | S | Human-in-the-loop planning; every competitor keeps a human on plan approval |
+
+## Phase 4 — Coverage & matrix
+
+| # | Item | Effort | Notes |
+|---|------|--------|-------|
+| 4.1 | **Browser/viewport matrix** — run cases across chromium/firefox/webkit × desktop/mobile presets | M | Playwright already ships all three; config `[matrix]` |
+| 4.2 | **Coverage map** — routes/pages discovered (from plan exploration + explore mode) vs routes exercised by tests; report the gap | M | Answers "what are we NOT testing" — the analyst's coverage instinct |
+| 4.3 | **Accessibility scan** — inject axe-core on visited pages during runs; violations attached as findings | M | Injected script, no new Python dep |
+| 4.4 | **Visual regression** — baseline screenshots per step, pixel-diff on later runs, flag drift | L | Needs baseline mgmt + diff tolerance; do after matrix stabilizes |
+| 4.5 | **Test data hooks** — optional per-area setup/teardown shell commands (seed accounts, reset DB) | S | Analysts manage test data; config keys + subprocess |
+
+## Phase 5 — SaaS platform (separate service repo; engine stays a CLI)
+
+From the SaaS assessment — ordered by how soon each one hurts.
+
+| # | Item | Effort | Notes |
+|---|------|--------|-------|
+| 5.1 | **Unit economics** — Phase 1.3 metering rolled into per-run cost dashboards; price runs above known COGS | M | Blocks pricing; do first |
+| 5.2 | **Secrets custody** — customer GITHUB_TOKENs, site credentials, init_script tokens: encrypted at rest, scoped, never logged | L | The part where "lazy" stops applying |
+| 5.3 | **Abuse & isolation** — browsers run against arbitrary customer URLs: target-URL validation, egress-filtered worker containers, proof of site ownership | L | SSRF/DDoS-for-hire risk; GitHub App install doubles as ownership proof |
+| 5.4 | **Multi-tenancy plumbing** — auth, orgs, jobs table, per-tenant storage; engine takes explicit `--config/--plan/--out` paths so workers invoke it per-tenant | M–L | The explicit-paths change lands in this repo; the rest in the service |
+| 5.5 | **Trigger surface** — GitHub Action + deploy webhook → queue → worker shells the CLI → store run dir | M | The MVP trigger is CI, not a dashboard |
+| 5.6 | **Hosted results** — serve each run's existing `report.html` at a signed URL | S | The report viewer already exists; don't rebuild it |
+| 5.7 | **Billing** — Stripe metered billing on runs (backed by 5.1) | M | |
+| 5.8 | **GitHub App onboarding** — repo access + ownership proof + issue-filing identity (3.3) in one install | M | |
+
+---
+
+## Suggested order
+
+Phase 0 now. Then 1.1 → 1.2 → 1.3 → 2.1 → 2.2 — that sequence alone turns "browser
+agent that says pass/fail" into "analyst that hands you an evidence-backed, severity-rated,
+history-aware bug report," which is the sellable difference. Exploratory mode (3.1) is the
+best demo feature for landing pages. Start Phase 5 only once 1.3 says what a run costs.

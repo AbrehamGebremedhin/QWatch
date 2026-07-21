@@ -83,6 +83,17 @@ def test_update_replaces_touched_area_only(cfg, tmp_path, monkeypatch):
     assert "login changed" in seen["user"] and SHOP["id"] not in seen["user"]  # scoped to area
 
 
+def test_update_moved_case_does_not_duplicate(cfg, tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    planner.save_plan([AUTH1, AUTH2, SHOP])
+    moved = dict(AUTH1, area="shop")  # model reassigned login-ok into the shop area
+    monkeypatch.setattr(planner.llm, "tool_loop", lambda *a, **kw: json.dumps([SHOP, moved]))
+    planner.update(cfg, "login moved to shop page")
+    merged = planner.load_plan()
+    assert [c["id"] for c in merged].count(AUTH1["id"]) == 1
+    assert moved in merged and AUTH2 in merged  # untouched auth case survives
+
+
 def test_update_without_area_keeps_untouched_areas(cfg, tmp_path, monkeypatch):
     monkeypatch.chdir(tmp_path)
     planner.save_plan([AUTH1, SHOP])

@@ -35,7 +35,7 @@ def send(channels, cfg, text):
                 msg.set_content(text)
                 with smtplib.SMTP(e["smtp_host"], e.get("smtp_port", 587)) as s:
                     s.starttls()
-                    s.login(e["from_addr"], secret("SMTP_PASSWORD"))
+                    s.login(e.get("smtp_user") or e["from_addr"], secret("SMTP_PASSWORD"))
                     s.send_message(msg)
             else:
                 print(f"[notify] unknown channel: {ch}")

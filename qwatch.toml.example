@@ -42,3 +42,4 @@ smtp_host = "smtp.gmail.com"
 smtp_port = 587
 from_addr = ""
 to_addr = ""
+# smtp_user = ""                     # SMTP login user, if different from from_addr

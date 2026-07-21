@@ -31,6 +31,5 @@ vars — see qwatch.toml.example). Edit `.qwatch/testplan.json` by hand freely; 
 ## Check
 
 ```sh
-uv run python test_llm.py
-uv run python test_queue.py
+uv run pytest        # browser/e2e tests auto-skip if chromium isn't installed
 ```
