@@ -117,6 +117,32 @@ def test_plan_command_writes_plan(tmp_path, monkeypatch, capsys):
     assert "2 test cases" in out and "[smoke] home-loads" in out
 
 
+def test_explore_command_reports_and_exits(tmp_path, monkeypatch, capsys):
+    monkeypatch.chdir(tmp_path)
+    (tmp_path / "qwatch.toml").write_text('[target]\nrepo = "."\nurl = "http://x/"\n')
+    finding = {"id": "explore-1", "area": "explore", "title": "Broken link",
+               "expected": "no anomalies", "verdict": "fail", "severity": "minor",
+               "reason": "About page 404s", "steps": [], "evidence": []}
+    monkeypatch.setattr(cli.runner, "explore", lambda cfg, run_dir, area: [finding])
+    assert run_cli(monkeypatch, "explore") == 1  # a finding fails the build
+    assert "Broken link" in capsys.readouterr().out
+    run_dir = next((tmp_path / ".qwatch" / "runs").iterdir())
+    assert "About page 404s" in (run_dir / "report.md").read_text(encoding="utf-8")
+
+
+def test_plan_review_writes_proposed_not_live(tmp_path, monkeypatch, capsys):
+    monkeypatch.chdir(tmp_path)
+    (tmp_path / "qwatch.toml").write_text('[target]\nrepo = "."\nurl = "http://x/"\n')
+    (tmp_path / ".qwatch").mkdir()
+    (tmp_path / ".qwatch" / "testplan.json").write_text(json.dumps(CASES))
+    monkeypatch.setattr(llm, "tool_loop", lambda *a, **kw: json.dumps([CASES[0]]))
+    monkeypatch.setattr(sys, "argv", ["qwatch", "plan", "--review"])
+    cli.main()
+    assert json.loads((tmp_path / ".qwatch" / "testplan.json").read_text()) == CASES  # untouched
+    assert (tmp_path / ".qwatch" / "testplan.proposed.json").exists()
+    assert "Proposed" in capsys.readouterr().out
+
+
 def test_run_filter_no_match_exits(tmp_path, monkeypatch):
     monkeypatch.chdir(tmp_path)
     (tmp_path / "qwatch.toml").write_text('[target]\nrepo = "."\nurl = "http://x/"\n')

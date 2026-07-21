@@ -1,9 +1,24 @@
+import json
 import smtplib
 from unittest.mock import MagicMock
 
 from qwatch import notify
 
 TEXT = "QWatch: 1/2 passed\nfail detail\nreport"
+
+
+class _Resp:
+    def __init__(self, data=b""):
+        self._d = data
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *e):
+        return False
+
+    def read(self):
+        return self._d
 
 
 def test_dispatch_posts_right_payloads(monkeypatch, cfg):
@@ -35,6 +50,44 @@ def test_channel_error_never_crashes_the_run(monkeypatch, cfg, capsys):
 def test_unknown_channel_reported(cfg, capsys):
     notify.send(["pager"], cfg, TEXT)
     assert "unknown channel: pager" in capsys.readouterr().out
+
+
+def test_file_issues_dedupes_and_posts(monkeypatch, cfg, capsys):
+    cfg["issues"] = {"repo": "o/r"}
+    monkeypatch.setenv("GITHUB_TOKEN", "gh")
+    monkeypatch.setattr(notify, "_open_issue_titles", lambda repo, token: {"[QWatch] a: Existing"})
+    posted = []
+
+    def fake_urlopen(req, timeout=None):
+        posted.append(json.loads(req.data))
+        return _Resp(b'{"number": 5}')
+
+    monkeypatch.setattr(notify.urllib.request, "urlopen", fake_urlopen)
+    failures = [
+        {"id": "a", "title": "Existing", "reason": "x", "expected": "e"},  # already filed -> skip
+        {"id": "b", "title": "New bug", "reason": "boom", "expected": "e", "severity": "blocker",
+         "actual": "error page", "suspect": "coupon.py",
+         "steps": [{"action": "goto", "args": "/", "result": "URL: /"}], "evidence": ["HTTP 500"]},
+    ]
+    notify.file_issues(cfg, failures)
+    assert len(posted) == 1  # 'a' deduped
+    assert posted[0]["title"] == "[QWatch] b: New bug" and posted[0]["labels"] == ["qwatch"]
+    body = posted[0]["body"]
+    assert "blocker" in body and "coupon.py" in body and "HTTP 500" in body and notify.MARKER in body
+    out = capsys.readouterr().out
+    assert "already filed: a" in out and "filed #5 for b" in out
+
+
+def test_file_issues_survives_search_failure(monkeypatch, cfg, capsys):
+    cfg["issues"] = {"repo": "o/r"}
+    monkeypatch.setenv("GITHUB_TOKEN", "gh")
+
+    def boom(repo, token):
+        raise OSError("403")
+
+    monkeypatch.setattr(notify, "_open_issue_titles", boom)
+    notify.file_issues(cfg, [{"id": "b", "title": "x", "reason": "y", "expected": "e"}])  # must not raise
+    assert "could not read existing issues" in capsys.readouterr().out
 
 
 def test_email(monkeypatch, cfg):

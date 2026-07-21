@@ -15,7 +15,9 @@ def main():
     ap.add_argument("-c", "--config", default="qwatch.toml")
     sub = ap.add_subparsers(dest="cmd", required=True)
 
-    sub.add_parser("plan", help="Read the target repo and generate the test plan")
+    pl = sub.add_parser("plan", help="Read the target repo and generate the test plan")
+    pl.add_argument("--review", action="store_true",
+                    help="Write the plan to a .proposed file for review instead of overwriting the live plan")
 
     run = sub.add_parser("run", help="Execute the test plan against the live site")
     run.add_argument("--area", help="Only run tests in this area")
@@ -25,6 +27,9 @@ def main():
 
     sub.add_parser("retest", help="Re-run only the tests that are currently failing")
 
+    exp = sub.add_parser("explore", help="Scriptless exploratory testing — hunt for anomalies, no plan needed")
+    exp.add_argument("--area", help="Concentrate exploration on this area")
+
     args = ap.parse_args()
     cfg = config.load(args.config)
 
@@ -33,25 +38,70 @@ def main():
 
     if args.cmd == "plan":
         usage = {}
-        cases = planner.generate(cfg, usage=usage)
-        print(f"Wrote {planner.PLAN_PATH} with {len(cases)} test cases:{plan_cost(usage)}")
+        cases = planner.generate(cfg, usage=usage, review=args.review)
+        dest = planner.PROPOSED_PATH if args.review else planner.PLAN_PATH
+        verb = "Proposed" if args.review else "Wrote"
+        print(f"{verb} {dest} with {len(cases)} test cases:{plan_cost(usage)}")
         for c in cases:
             print(f"  [{c['area']}] {c['id']}: {c['title']}")
+        if args.review:
+            print(f"\nReview it, then replace {planner.PLAN_PATH} to adopt it.")
         return
 
-    # run / retest
+    run_dir = Path(".qwatch/runs") / datetime.now().strftime("%Y%m%d-%H%M%S-%f")
+    run_dir.mkdir(parents=True)
+    known = history.known_issues()
+
+    if args.cmd == "explore":
+        results = runner.explore(cfg, run_dir, args.area)
+        for r in results:
+            print(f"  {r['verdict'].upper()}{report.tags(r)}: {r['title']} — {r['reason']}")
+    else:
+        results = _run_cases(args, cfg, run_dir, known)
+
+    report.write_json(results, run_dir, cfg)
+    report.write_junit(results, run_dir)
+    md = report.write_markdown(results, run_dir, cfg)
+    channels = cfg["report"]["channels"]
+    u = report.usage_line(results)
+    print(f"\n{report.summary_line(results)}{' — ' + u if u else ''} — {md}")
+    if cfg["report"].get("signoff"):
+        memo = runner.signoff(results, cfg)
+        (run_dir / "signoff.md").write_text(memo, encoding="utf-8")
+        print(f"\n{memo}\n")
+    if "html" in channels:
+        print(f"HTML: {report.write_html(results, run_dir, cfg)}")
+    # known failures are reported but never alert or break the build — that's what the ledger is for
+    alerts = [r for r in results if r["verdict"] != "pass" and not r.get("known")]
+    text = (f"QWatch: {report.summary_line(results)} on {cfg['target']['url']}\n"
+            + "".join(f"❌{report.tags(r)} {r['id']}: {r['reason']}\n"
+                      + (f"   ↳ suspected: {r['suspect']}\n" if r.get("suspect") else "") for r in alerts)
+            + f"Full report: {md.resolve()}")
+    notify.send(channels, cfg, text)
+    new_fails = [r for r in alerts if r.get("status") == "new failure"]
+    if new_fails and cfg.get("issues", {}).get("repo"):
+        notify.file_issues(cfg, new_fails)
+    for tid in sorted(set(known) & {r["id"] for r in results if r["verdict"] == "pass"}):
+        print(f"NOTE: known issue '{tid}' passed — consider removing it from {history.KNOWN_PATH}")
+    sys.exit(1 if alerts else 0)
+
+
+def _run_cases(args, cfg, run_dir, known):
+    """Plan-driven run/retest: filter the plan, execute in parallel, classify against history."""
+    area = getattr(args, "area", None)
     if getattr(args, "changes", None):
         usage = {}
-        updated = planner.update(cfg, args.changes, args.area, usage=usage)
-        print(f"Plan updated: {len(updated)} case(s) in scope after changes.{plan_cost(usage)}")
+        updated = planner.update(cfg, args.changes, area, usage=usage)
+        tok = f" [{usage['prompt'] + usage['completion']:,} tokens (${llm.cost(usage, cfg['llm'])})]" if usage else ""
+        print(f"Plan updated: {len(updated)} case(s) in scope after changes.{tok}")
     cases = planner.load_plan()
     if args.cmd == "retest":
         failing = history.last_failing()
         cases = [c for c in cases if c["id"] in failing]
         if not cases:
             sys.exit("Nothing to retest — no tests are currently failing.")
-    if getattr(args, "area", None):
-        cases = [c for c in cases if c["area"] == args.area]
+    if area:
+        cases = [c for c in cases if c["area"] == area]
     if getattr(args, "test", None):
         cases = [c for c in cases if c["id"] == args.test]
     if getattr(args, "tag", None):
@@ -59,13 +109,10 @@ def main():
     if not cases:
         sys.exit("No test cases match the given filters.")
 
-    run_dir = Path(".qwatch/runs") / datetime.now().strftime("%Y%m%d-%H%M%S-%f")
-    run_dir.mkdir(parents=True)
     # each worker thread gets its own Playwright instance inside run_case
     # workers=0 → auto: I/O-bound (LLM round-trips), so 2x cores; capped by case count
     workers = cfg["run"]["workers"] or (os.cpu_count() or 2) * 2
     past_runs = history.load()
-    known = history.known_issues()
     results = [None] * len(cases)
     with ThreadPoolExecutor(max_workers=min(workers, len(cases))) as ex:
         futs = {ex.submit(runner.run_case_with_retry, c, cfg, run_dir): i for i, c in enumerate(cases)}
@@ -84,25 +131,7 @@ def main():
     for r in results:
         if r.get("last_green"):
             runner.add_root_cause(r, cfg)
-
-    report.write_json(results, run_dir, cfg)
-    report.write_junit(results, run_dir)
-    md = report.write_markdown(results, run_dir, cfg)
-    channels = cfg["report"]["channels"]
-    u = report.usage_line(results)
-    print(f"\n{report.summary_line(results)}{' — ' + u if u else ''} — {md}")
-    if "html" in channels:
-        print(f"HTML: {report.write_html(results, run_dir, cfg)}")
-    # known failures are reported but never alert or break the build — that's what the ledger is for
-    alerts = [r for r in results if r["verdict"] != "pass" and not r.get("known")]
-    text = (f"QWatch: {report.summary_line(results)} on {cfg['target']['url']}\n"
-            + "".join(f"❌{report.tags(r)} {r['id']}: {r['reason']}\n"
-                      + (f"   ↳ suspected: {r['suspect']}\n" if r.get("suspect") else "") for r in alerts)
-            + f"Full report: {md.resolve()}")
-    notify.send(channels, cfg, text)
-    for tid in sorted(set(known) & {r["id"] for r in results if r["verdict"] == "pass"}):
-        print(f"NOTE: known issue '{tid}' passed — consider removing it from {history.KNOWN_PATH}")
-    sys.exit(1 if alerts else 0)
+    return results
 
 
 if __name__ == "__main__":

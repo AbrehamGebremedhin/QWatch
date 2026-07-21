@@ -6,12 +6,13 @@ from pathlib import Path
 from . import llm
 
 DEFAULTS = {
-    "target": {"repo": "", "url": ""},
+    "target": {"repo": "", "url": "", "requirements": ""},
     "llm": llm.DEFAULTS,
     "browser": {"headless": True, "init_script": ""},
     "run": {"workers": 0, "retries": 2},
-    "report": {"channels": ["markdown"]},
+    "report": {"channels": ["markdown"], "signoff": False},
     "notify": {},
+    "issues": {"repo": ""},
 }
 
 

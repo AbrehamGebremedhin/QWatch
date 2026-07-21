@@ -26,6 +26,21 @@ def tags(r):
     return f" ({', '.join(bits)})" if bits else ""
 
 
+def _traceability(results):
+    """Requirement → covering tests matrix; empty unless cases carry a 'requirement' field."""
+    reqs = {}
+    for r in results:
+        if r.get("requirement"):
+            reqs.setdefault(r["requirement"], []).append(r)
+    if not reqs:
+        return []
+    out = ["\n### Traceability", "| Requirement | Tests | Covered |", "|---|---|---|"]
+    for req, rs in reqs.items():
+        covered = "✅" if all(r["verdict"] == "pass" for r in rs) else "❌"
+        out.append(f"| {req} | {', '.join(r['id'] for r in rs)} | {covered} |")
+    return out
+
+
 def write_markdown(results, run_dir, cfg):
     u = usage_line(results)
     lines = [f"# QWatch report — {run_dir.name}",
@@ -36,6 +51,7 @@ def write_markdown(results, run_dir, cfg):
         icon = "✅" if r["verdict"] == "pass" else "❌"
         tries = f" ({r['attempts']} tries)" if r.get("attempts", 1) > 1 else ""
         lines.append(f"| {r['id']} | {r['area']} | {icon} {r['verdict']}{tags(r)} | {r.get('duration', 0)}s{tries} | {r['reason']} |")
+    lines += _traceability(results)
     for r in results:
         lines.append(f"\n## {r['id']}: {r['title']}\n\nExpected: {r['expected']}\n")
         if r.get("severity"):

@@ -64,6 +64,58 @@ def run_case(case, cfg, run_dir):
     return result
 
 
+EXPLORE_SYSTEM = """You are a QA analyst doing exploratory testing of a live web app — no script.
+Wander like a curious user: navigate the main areas, follow links, walk through key flows,
+and probe edge inputs (empty, invalid, boundary). You cannot see pixels; pages are given as
+accessibility trees. Console errors, page crashes, and failed network requests appear under
+ISSUES DETECTED — those are prime suspects.
+
+Hunt for anomalies: broken/dead links, error pages, requests that fail, stuck or dead-end
+states, obviously wrong or missing content, actions with no feedback. Be efficient — cover
+breadth, don't grind one page.
+
+When done, reply (no tool call) with ONLY a JSON array of findings:
+[{"title": "short label", "severity": "blocker"|"major"|"minor"|"cosmetic",
+  "detail": "what you did and what was wrong", "url": "where it happened"}]
+Return [] if the app looked healthy. Only report real problems — no speculation."""
+
+
+def explore(cfg, run_dir, area=None):
+    """Scriptless exploratory session. Returns finding dicts shaped like run results so the
+    existing report/notify code renders them unchanged."""
+    shots = run_dir / "shots" / "explore"
+    shots.mkdir(parents=True, exist_ok=True)
+    focus = f"\nConcentrate on the '{area}' area of the app." if area else ""
+    user = (f"Site base URL: {cfg['target']['url']}{focus}\n\nStart exploring now with goto '/'.")
+    usage, findings, evidence, steps = {}, [], [], []
+    try:
+        with Browser(cfg["target"]["url"], shots, headless=cfg["browser"]["headless"],
+                     init_script=cfg["browser"].get("init_script", "")) as b:
+            try:
+                reply = llm.tool_loop(EXPLORE_SYSTEM, user, b.tools(), cfg["llm"],
+                                      max_steps=cfg["llm"]["max_steps"] * 2, usage=usage)
+                findings = llm.parse_json_reply(reply) if reply else []
+            finally:
+                evidence, steps = b.evidence, b.steps
+    except Exception as e:
+        findings = [{"title": "Exploration crashed", "severity": "major", "detail": str(e)}]
+    results = []
+    for i, f in enumerate(findings, 1):
+        results.append({"id": f"explore-{i}", "area": area or "explore",
+                        "title": f.get("title", "finding"), "expected": "no anomalies",
+                        "verdict": "fail", "severity": f.get("severity", "minor"),
+                        "reason": f.get("detail", ""), "actual": f.get("detail", ""),
+                        "steps": steps, "evidence": evidence,
+                        "duration": 0, "tokens": usage, "cost": llm.cost(usage, cfg["llm"])})
+    if not results:  # a clean sweep is itself a reportable pass
+        results = [{"id": "explore-clean", "area": area or "explore",
+                    "title": "Exploratory sweep — no anomalies found", "expected": "no anomalies",
+                    "verdict": "pass", "reason": f"Explored the app across {len(steps)} actions, nothing flagged.",
+                    "steps": steps, "evidence": evidence,
+                    "duration": 0, "tokens": usage, "cost": llm.cost(usage, cfg["llm"])}]
+    return results
+
+
 HINT_SYSTEM = """You are a QA engineer investigating a newly-failing test. Given the failure
 details and the code diff since the test last passed, name the most likely cause in one or
 two sentences, citing files from the diff. If the diff doesn't plausibly explain the
@@ -99,6 +151,23 @@ def add_root_cause(result, cfg):
         for k, v in u.items():
             result["tokens"][k] = result["tokens"].get(k, 0) + v
         result["cost"] = llm.cost(result["tokens"], cfg["llm"])
+
+
+SIGNOFF_SYSTEM = """You are a senior QA analyst writing a release sign-off after a test run.
+Given this run's results (verdict, status vs history, severity) write a short markdown memo:
+build health in a sentence, the notable failures and their risk, any flaky/known noise to
+discount, and end with a bold **Recommendation: SHIP** or **Recommendation: DO NOT SHIP** and
+one line of why. Be concise — a busy lead reads this in 20 seconds. No preamble."""
+
+
+def signoff(results, cfg, usage=None):
+    """One-call QA sign-off memo over the run's results. Returns markdown text."""
+    rows = [{k: r.get(k) for k in ("id", "area", "verdict", "status", "severity", "reason")
+             if r.get(k)} for r in results]
+    return llm.tool_loop(
+        SIGNOFF_SYSTEM,
+        f"Target: {cfg['target']['url']}\nResults:\n{json.dumps(rows, indent=2)}",
+        {}, cfg["llm"], max_steps=1, usage=usage) or ""
 
 
 def run_case_with_retry(case, cfg, run_dir):

@@ -4,12 +4,15 @@
 #   SLACK_WEBHOOK_URL     if "slack" in channels
 #   DISCORD_WEBHOOK_URL   if "discord" in channels
 #   SMTP_PASSWORD         if "email" in channels
+#   GITHUB_TOKEN          if [issues] repo is set (needs issues:write), or for private target repos
 
 [target]
 repo = "C:/path/to/your/site/repo"   # codebase QWatch reads to build the plan
 # repo = "https://github.com/owner/name"  # or read straight from GitHub, no clone needed
                                       # (set GITHUB_TOKEN env var for private repos / higher rate limits)
 url = "http://localhost:3000"        # running site QWatch tests
+# requirements = "docs/requirements.md"  # optional: a spec file (or inline text) — the planner
+                                      # links each case to a requirement and reports coverage
 
 [llm]
 # Any OpenAI-compatible provider works — set base_url + model + api_key_env accordingly,
@@ -35,6 +38,11 @@ retries = 2                          # extra attempts on infra errors (LLM/brows
 [report]
 # markdown is always written; pick any extras: "html", "telegram", "slack", "discord", "email"
 channels = ["markdown"]
+# signoff = true                     # add an LLM-written ship / no-ship sign-off memo (one extra call)
+
+[issues]
+# repo = "owner/name"                # opt-in: file a GitHub issue per NEW failure (needs GITHUB_TOKEN
+                                      # with issues:write); dedupes against open qwatch-labelled issues
 
 [notify.telegram]
 chat_id = ""                         # your chat id (message @userinfobot on Telegram)

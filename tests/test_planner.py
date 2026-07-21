@@ -48,6 +48,36 @@ def test_read_file(repo):
     assert len(read("docs/readme.md")) == 15000
 
 
+def test_requirements_file_or_literal_or_none(cfg, tmp_path):
+    cfg["target"]["requirements"] = ""
+    assert planner._requirements(cfg) == ""
+    cfg["target"]["requirements"] = "REQ-1 login must work"
+    assert planner._requirements(cfg) == "REQ-1 login must work"
+    f = tmp_path / "reqs.md"
+    f.write_text("REQ-1 login\nREQ-2 checkout")
+    cfg["target"]["requirements"] = str(f)
+    assert "REQ-2 checkout" in planner._requirements(cfg)
+
+
+def test_generate_passes_requirements_to_prompt(cfg, tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    cfg["target"]["requirements"] = "REQ-9 the widget must widget"
+    seen = {}
+    monkeypatch.setattr(planner.llm, "tool_loop",
+                        lambda system, user, *a, **kw: seen.update(user=user) or json.dumps([AUTH1]))
+    planner.generate(cfg)
+    assert "REQ-9 the widget must widget" in seen["user"]
+
+
+def test_save_plan_review_does_not_clobber(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    planner.save_plan([AUTH1])
+    dest = planner.save_plan([SHOP], review=True)
+    assert dest == planner.PROPOSED_PATH
+    assert planner.load_plan() == [AUTH1]  # live plan left alone
+    assert json.loads(planner.PROPOSED_PATH.read_text(encoding="utf-8")) == [SHOP]
+
+
 def test_plan_roundtrip_and_missing(tmp_path, monkeypatch):
     monkeypatch.chdir(tmp_path)
     with pytest.raises(SystemExit):

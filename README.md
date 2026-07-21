@@ -17,11 +17,14 @@ set DEEPSEEK_API_KEY=sk-...
 
 ```sh
 uv run qwatch plan                     # read the repo, write .qwatch/testplan.json
+uv run qwatch plan --review            # write a .proposed.json to review instead of overwriting
 uv run qwatch run                      # run every test, write .qwatch/runs/<ts>/report.md
 uv run qwatch run --area auth          # only one area
 uv run qwatch run --test login-works   # only one test
 uv run qwatch run --tag smoke          # only the critical-path cases
 uv run qwatch retest                   # re-run only what's currently failing
+uv run qwatch explore                  # scriptless exploratory testing — hunt for anomalies, no plan
+uv run qwatch explore --area checkout  # ...focused on one area
 uv run qwatch run --area checkout --changes "rewrote coupon validation to server-side"
                                        # update plan for that area first, then run it
 ```
@@ -36,6 +39,12 @@ git repo, adds a suspected cause from the diff since the test last passed. To si
 failure you've already filed, list it in `.qwatch/known-issues.json`:
 `[{"id": "checkout-works", "note": "filed #123"}]` — it stays in reports but stops
 alerting and no longer fails the exit code.
+
+Optional analyst extras (all in qwatch.toml): point `[target] requirements` at a spec file
+and the plan links each case to a requirement with a coverage matrix in the report; set
+`[report] signoff = true` for an LLM-written ship / no-ship memo; set `[issues] repo =
+"owner/name"` (with a `GITHUB_TOKEN`) to auto-file a GitHub issue for each new failure,
+deduped against ones QWatch already opened.
 
 ## Check
 

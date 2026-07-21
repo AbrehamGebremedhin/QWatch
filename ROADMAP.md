@@ -48,7 +48,7 @@ regression flagging, and issue dedupe.
 | 2.4 | **Root-cause hints** — on a *new* failure, feed `git diff` since the last green run to the LLM for a suspected-cause note in the bug report | M | Needs target repo git access; local repos first |
 | 2.5 | **Known-issues ledger** — `.qwatch/known-issues.json`; expected failures marked `known` and excluded from alerts until they change | S | Stops alert fatigue; analysts don't re-report filed bugs |
 
-## Phase 3 — Analyst behaviors (new modes)
+## Phase 3 — Analyst behaviors (new modes) ✅ shipped
 
 | # | Item | Effort | Notes |
 |---|------|--------|-------|
@@ -56,7 +56,7 @@ regression flagging, and issue dedupe.
 | 3.2 | **Requirements ingestion** — planner also reads specs/user stories/acceptance criteria (docs dir, or pasted); each case links `requirement`; report shows a traceability matrix | M | Analysts test against requirements, not just code |
 | 3.3 | **Auto-file issues** — open a GitHub issue per *new* failure with the Phase 1 bug report; dedupe via the known-issues ledger; close-verify via retest | M | `gh`/REST; Jira later if customers pull |
 | 3.4 | **Release sign-off memo** — after a run, LLM writes a short QA summary: build health, defect trends vs last run, risk areas, ship/no-ship recommendation | S | One extra LLM call over history + results; the weekly quality summary a senior analyst owes the team |
-| 3.5 | **Plan review flow** — `qwatch plan --review`: print proposed plan, accept/edit before saving | S | Human-in-the-loop planning; every competitor keeps a human on plan approval |
+| 3.5 | **Plan review flow** — `qwatch plan --review` writes `testplan.proposed.json` and prints it, leaving the live plan untouched until you adopt it | S | Human-in-the-loop planning, CI-safe (non-interactive); no silent clobber of a curated plan |
 
 ## Phase 4 — Coverage & matrix
 

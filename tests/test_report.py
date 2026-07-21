@@ -22,6 +22,19 @@ def test_summary_line():
     assert report.summary_line(RESULTS) == "1/2 passed"
 
 
+def test_traceability_empty_without_requirements():
+    assert report._traceability(RESULTS) == []
+
+
+def test_traceability_groups_and_marks_coverage():
+    rs = [{"id": "a", "verdict": "pass", "requirement": "REQ-1"},
+          {"id": "b", "verdict": "fail", "requirement": "REQ-1"},
+          {"id": "c", "verdict": "pass", "requirement": "REQ-2"}]
+    out = "\n".join(report._traceability(rs))
+    assert "| REQ-1 | a, b | ❌ |" in out  # any failing case marks the requirement uncovered
+    assert "| REQ-2 | c | ✅ |" in out
+
+
 def test_markdown(tmp_path, cfg):
     md = report.write_markdown(RESULTS, tmp_path, cfg).read_text(encoding="utf-8")
     assert "**1/2 passed**" in md

@@ -10,6 +10,7 @@ from pathlib import Path
 from . import llm
 
 PLAN_PATH = Path(".qwatch/testplan.json")
+PROPOSED_PATH = Path(".qwatch/testplan.proposed.json")
 SKIP_DIRS = {".git", "node_modules", ".venv", "venv", "__pycache__", ".next",
              "dist", "build", "target", ".qwatch", "coverage", ".idea", ".vscode"}
 
@@ -25,7 +26,9 @@ When you understand the app, reply (no tool call) with ONLY a JSON array of test
 Steps must be executable by a browser-driving agent (navigate, click, fill, verify text).
 Cover the main user flows and important edge cases (empty input, invalid input). 10-25 cases.
 Add "tags": ["smoke"] to the handful of critical-path cases a 3-minute smoke run should
-cover; omit tags on the rest."""
+cover; omit tags on the rest. If a requirements document is provided, add a "requirement"
+field to each case naming the requirement (id or short text) it verifies, and ensure every
+requirement is covered by at least one case."""
 
 UPDATE_SYSTEM = """You are a senior QA engineer updating an existing test plan after code changes.
 Explore the repository with the tools given to understand the changed behavior.
@@ -133,22 +136,34 @@ def load_plan():
     return json.loads(PLAN_PATH.read_text(encoding="utf-8"))
 
 
-def save_plan(cases):
-    PLAN_PATH.parent.mkdir(parents=True, exist_ok=True)
-    PLAN_PATH.write_text(json.dumps(cases, indent=2), encoding="utf-8")
+def save_plan(cases, review=False):
+    """Persist the plan; with review=True write to the proposed file, leaving the live plan
+    untouched so a curated plan is never silently clobbered. Returns the path written."""
+    dest = PROPOSED_PATH if review else PLAN_PATH
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    dest.write_text(json.dumps(cases, indent=2), encoding="utf-8")
+    return dest
 
 
-def generate(cfg, usage=None):
-    reply = llm.tool_loop(
-        PLAN_SYSTEM,
-        f"Repository root is the tool root. The app runs at {cfg['target']['url']}. Build the test plan.",
-        repo_tools(cfg["target"]["repo"]),
-        cfg["llm"],
-        max_steps=60,
-        usage=usage,
-    )
+def _requirements(cfg):
+    """Requirements text for the planner: a local file's contents if the config value names one,
+    else the value taken as literal text, else ''."""
+    val = cfg["target"].get("requirements", "")
+    if not val:
+        return ""
+    p = Path(val)
+    return p.read_text(encoding="utf-8", errors="replace")[:15000] if p.is_file() else val
+
+
+def generate(cfg, usage=None, review=False):
+    reqs = _requirements(cfg)
+    user = f"Repository root is the tool root. The app runs at {cfg['target']['url']}. Build the test plan."
+    if reqs:
+        user += f"\n\nRequirements to cover (link each case to one via its \"requirement\" field):\n{reqs}"
+    reply = llm.tool_loop(PLAN_SYSTEM, user, repo_tools(cfg["target"]["repo"]),
+                          cfg["llm"], max_steps=60, usage=usage)
     cases = llm.parse_json_reply(reply)
-    save_plan(cases)
+    save_plan(cases, review=review)
     return cases
 
 
