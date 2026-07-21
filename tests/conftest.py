@@ -41,7 +41,7 @@ class FakeClient:
             msg = NS(content=None, tool_calls=[
                 NS(id=str(i), function=NS(name=name, arguments=args))
                 for i, (name, args) in enumerate(turn)])
-        return NS(choices=[NS(message=msg)])
+        return NS(choices=[NS(message=msg)], usage=NS(prompt_tokens=7, completion_tokens=5))
 
 
 INDEX_HTML = """<!doctype html><title>QWatch Demo</title>

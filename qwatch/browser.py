@@ -17,6 +17,7 @@ class Browser:
         self._evi_seen = 0
         self._pw = sync_playwright().start()
         self._browser = self._pw.chromium.launch(headless=headless)
+        self.version = f"chromium {self._browser.version}"
         self.page = self._browser.new_page()
         if init_script:  # runs before app JS on every navigation, e.g. to seed an auth token
             self.page.add_init_script(init_script)

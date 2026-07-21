@@ -23,7 +23,9 @@ When you understand the app, reply (no tool call) with ONLY a JSON array of test
   "expected": "observable expected outcome"}]
 
 Steps must be executable by a browser-driving agent (navigate, click, fill, verify text).
-Cover the main user flows and important edge cases (empty input, invalid input). 10-25 cases."""
+Cover the main user flows and important edge cases (empty input, invalid input). 10-25 cases.
+Add "tags": ["smoke"] to the handful of critical-path cases a 3-minute smoke run should
+cover; omit tags on the rest."""
 
 UPDATE_SYSTEM = """You are a senior QA engineer updating an existing test plan after code changes.
 Explore the repository with the tools given to understand the changed behavior.
@@ -136,20 +138,21 @@ def save_plan(cases):
     PLAN_PATH.write_text(json.dumps(cases, indent=2), encoding="utf-8")
 
 
-def generate(cfg):
+def generate(cfg, usage=None):
     reply = llm.tool_loop(
         PLAN_SYSTEM,
         f"Repository root is the tool root. The app runs at {cfg['target']['url']}. Build the test plan.",
         repo_tools(cfg["target"]["repo"]),
         cfg["llm"],
         max_steps=60,
+        usage=usage,
     )
     cases = llm.parse_json_reply(reply)
     save_plan(cases)
     return cases
 
 
-def update(cfg, changes, area=None):
+def update(cfg, changes, area=None, usage=None):
     """Re-plan the affected area(s) after a change description; merge into the saved plan."""
     cases = load_plan()
     scope = [c for c in cases if not area or c["area"] == area]
@@ -157,7 +160,7 @@ def update(cfg, changes, area=None):
             + (f"Focus area: {area}\n\n" if area else "")
             + f"Existing test cases in scope:\n{json.dumps(scope, indent=2)}")
     reply = llm.tool_loop(UPDATE_SYSTEM, user, repo_tools(cfg["target"]["repo"]),
-                          cfg["llm"], max_steps=60)
+                          cfg["llm"], max_steps=60, usage=usage)
     new_scope = llm.parse_json_reply(reply)
     touched = {c["area"] for c in new_scope} | ({area} if area else set())
     new_ids = {c["id"] for c in new_scope}  # a case the model moved to a new area must not survive in its old one

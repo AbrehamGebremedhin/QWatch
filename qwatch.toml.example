@@ -18,6 +18,8 @@ model = "deepseek-chat"              # or "deepseek-reasoner"
 base_url = "https://api.deepseek.com"
 api_key_env = "DEEPSEEK_API_KEY"     # name of the env var holding the key
 max_steps = 30                       # per-test browser action cap
+# price_in = 0.27                    # $ per 1M input tokens — set both to get cost reporting
+# price_out = 1.10                   # $ per 1M output tokens
 
 [browser]
 headless = true

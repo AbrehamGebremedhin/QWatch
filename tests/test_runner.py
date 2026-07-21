@@ -13,6 +13,7 @@ class FakeBrowser:
     def __init__(self, *a, **kw):
         self.steps = [{"action": "goto", "args": "/", "result": "URL: /", "screenshot": None}]
         self.evidence = ["HTTP 500: GET /api/x"]
+        self.version = "chromium fake"
 
     def __enter__(self):
         return self
@@ -36,7 +37,24 @@ def test_pass_verdict_parsed(browserless, monkeypatch, cfg, tmp_path):
     assert r["verdict"] == "pass" and r["reason"] == "saw it"
     assert r["steps"][0]["action"] == "goto"
     assert r["evidence"] == ["HTTP 500: GET /api/x"]
+    assert r["browser"] == "chromium fake"
+    assert "severity" not in r  # pass verdicts carry no bug fields
     assert "duration" in r and not r.get("error")
+
+
+def test_fail_verdict_carries_severity_and_actual(browserless, monkeypatch, cfg, tmp_path):
+    monkeypatch.setattr(runner.llm, "tool_loop", lambda *a, **kw:
+                        '{"verdict": "fail", "reason": "500 on submit", '
+                        '"severity": "blocker", "actual": "error page instead of receipt"}')
+    r = runner.run_case(CASE, cfg, tmp_path)
+    assert r["verdict"] == "fail"
+    assert r["severity"] == "blocker" and r["actual"] == "error page instead of receipt"
+
+
+def test_fail_without_severity_defaults_major(browserless, monkeypatch, cfg, tmp_path):
+    monkeypatch.setattr(runner.llm, "tool_loop",
+                        lambda *a, **kw: '{"verdict": "fail", "reason": "gone"}')
+    assert runner.run_case(CASE, cfg, tmp_path)["severity"] == "major"
 
 
 def test_step_cap_is_infra_failure(browserless, monkeypatch, cfg, tmp_path):

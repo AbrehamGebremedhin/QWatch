@@ -17,7 +17,11 @@ ISSUES DETECTED. Weigh them in your verdict and cite them in the reason when rel
 a page can look correct while a request behind it failed.
 
 When done, reply (no tool call) with ONLY JSON:
-{"verdict": "pass" | "fail", "reason": "one or two sentences citing what you observed"}"""
+{"verdict": "pass" | "fail", "reason": "one or two sentences citing what you observed",
+ "severity": "blocker" | "major" | "minor" | "cosmetic",
+ "actual": "what actually happened, contrasted with the expected outcome"}
+severity and actual are for failures only — severity rates user impact: blocker = core flow
+unusable, major = feature broken, minor = wrong but usable, cosmetic = visual/text only."""
 
 
 def run_case(case, cfg, run_dir):
@@ -30,12 +34,13 @@ def run_case(case, cfg, run_dir):
     if init_script:
         user += "\nNote: the browser session is pre-authenticated — treat any 'log in' step as already satisfied."
     result = dict(case, steps=[])
+    usage = {}
     t0 = time.monotonic()
     try:
         with Browser(cfg["target"]["url"], shots, headless=cfg["browser"]["headless"],
                      init_script=init_script) as b:
             try:
-                reply = llm.tool_loop(RUN_SYSTEM, user, b.tools(), cfg["llm"])
+                reply = llm.tool_loop(RUN_SYSTEM, user, b.tools(), cfg["llm"], usage=usage)
                 if reply is None:
                     result.update(verdict="fail", error=True,
                                   reason=f"Step cap ({cfg['llm']['max_steps']}) hit — test never concluded.")
@@ -43,12 +48,17 @@ def run_case(case, cfg, run_dir):
                     verdict = llm.parse_json_reply(reply)
                     result["verdict"] = verdict.get("verdict", "fail")
                     result["reason"] = verdict.get("reason", str(verdict))
+                    if result["verdict"] != "pass":
+                        result["severity"] = verdict.get("severity", "major")
+                        result["actual"] = verdict.get("actual", "")
             finally:
                 result["steps"] = b.steps
                 result["evidence"] = b.evidence
+                result["browser"] = b.version
     except Exception as e:
         result.update(verdict="fail", error=True, reason=f"Runner error: {e}")
     result["duration"] = round(time.monotonic() - t0, 1)
+    result["tokens"], result["cost"] = usage, llm.cost(usage, cfg["llm"])
     return result
 
 

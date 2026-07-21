@@ -20,6 +20,7 @@ uv run qwatch plan                     # read the repo, write .qwatch/testplan.j
 uv run qwatch run                      # run every test, write .qwatch/runs/<ts>/report.md
 uv run qwatch run --area auth          # only one area
 uv run qwatch run --test login-works   # only one test
+uv run qwatch run --tag smoke          # only the critical-path cases
 uv run qwatch run --area checkout --changes "rewrote coupon validation to server-side"
                                        # update plan for that area first, then run it
 ```

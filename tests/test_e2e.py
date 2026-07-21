@@ -20,7 +20,8 @@ PASS_HOME = [[("goto", '{"path": "/"}')],
 PASS_SUBMIT = [[("goto", '{"path": "/"}')],
                [("click", '{"role": "button", "name": "Submit"}')],
                '{"verdict": "pass", "reason": "Submitted message shown"}']
-FAIL_SUBMIT = PASS_SUBMIT[:2] + ['{"verdict": "fail", "reason": "no receipt shown"}']
+FAIL_SUBMIT = PASS_SUBMIT[:2] + ['{"verdict": "fail", "reason": "no receipt shown", '
+                                 '"severity": "major", "actual": "message area stayed empty"}']
 
 
 class RoutedClient(FakeClient):
@@ -62,7 +63,11 @@ def test_run_with_failure(tmp_path, monkeypatch, site, chromium):
     run_dir = next((tmp_path / ".qwatch" / "runs").iterdir())
     md = (run_dir / "report.md").read_text(encoding="utf-8")
     assert "1/2 passed" in md and "no receipt shown" in md
-    results = json.loads((run_dir / "results.json").read_text(encoding="utf-8"))["results"]
+    assert "fail (major)" in md and "Actual: message area stayed empty" in md
+    assert "tokens" in md  # FakeClient reports usage, so the run total shows up
+    data = json.loads((run_dir / "results.json").read_text(encoding="utf-8"))
+    assert data["target"] and data["model"] and data["browser"].startswith("chromium")
+    results = data["results"]
     assert {r["id"]: r["verdict"] for r in results} == {"home-loads": "pass", "submit-flow": "fail"}
     assert all(r["steps"] for r in results)
     assert (run_dir / "junit.xml").exists()

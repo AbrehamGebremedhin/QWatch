@@ -29,6 +29,20 @@ def test_max_steps_hit_returns_none():
     assert llm.tool_loop("sys", "user", ADD, max_steps=3, cl=fc) is None
 
 
+def test_usage_accumulates_across_turns():
+    fc = FakeClient([[("add", '{"a": 2, "b": 3}')], "done"])
+    usage = {}
+    llm.tool_loop("sys", "user", ADD, cl=fc, usage=usage)
+    assert usage == {"prompt": 14, "completion": 10}  # 2 turns x (7, 5)
+
+
+def test_cost_from_prices():
+    prices = {"price_in": 0.27, "price_out": 1.10}
+    assert llm.cost({"prompt": 1_000_000, "completion": 1_000_000}, prices) == 1.37
+    assert llm.cost({}, prices) == 0.0
+    assert llm.cost({"prompt": 500}, {}) == 0.0  # prices unset -> cost off
+
+
 def test_client_requires_api_key(monkeypatch):
     monkeypatch.delenv("DEEPSEEK_API_KEY", raising=False)
     with pytest.raises(SystemExit):

@@ -11,6 +11,8 @@ RESULTS = [
      "steps": [{"action": "goto", "args": "/", "result": "URL: /", "screenshot": "001.png"}]},
     {"id": "bad-case", "area": "shop", "title": "Checkout", "expected": "receipt",
      "verdict": "fail", "reason": "<script>alert(1)</script>", "duration": 1.0, "attempts": 3,
+     "severity": "major", "actual": "error page instead of receipt",
+     "tokens": {"prompt": 9000, "completion": 1000}, "cost": 0.005, "browser": "chromium 141",
      "steps": [{"action": "click", "args": "button 'Buy'", "result": "ERROR: timeout", "screenshot": None}]},
 ]
 
@@ -25,6 +27,9 @@ def test_markdown(tmp_path, cfg):
     assert "(3 tries)" in md
     assert "shots/ok-case/001.png" in md
     assert "`goto` / → URL: /" in md
+    assert "❌ fail (major)" in md
+    assert "Severity: **major**" in md and "Actual: error page instead of receipt" in md
+    assert "10,000 tokens ($0.005)" in md
 
 
 def test_junit(tmp_path):
@@ -46,7 +51,10 @@ def test_html_escapes_and_inlines_shots(tmp_path, cfg):
     assert "data:image/png;base64," in doc
 
 
-def test_json_roundtrip(tmp_path):
-    report.write_json(RESULTS, tmp_path)
+def test_json_roundtrip_with_environment(tmp_path, cfg):
+    report.write_json(RESULTS, tmp_path, cfg)
     data = json.loads((tmp_path / "results.json").read_text(encoding="utf-8"))
     assert data["results"] == RESULTS and "time" in data
+    assert data["target"] == cfg["target"]["url"]
+    assert data["model"] == cfg["llm"]["model"]
+    assert data["browser"] == "chromium 141"  # picked up from the first result that has one

@@ -12,16 +12,31 @@ def summary_line(results):
     return f"{passed}/{len(results)} passed"
 
 
+def usage_line(results):
+    """Run-total token/cost summary, or '' when the provider reported no usage."""
+    tok = sum(sum(r.get("tokens", {}).values()) for r in results)
+    dollars = round(sum(r.get("cost", 0) for r in results), 4)
+    return (f"{tok:,} tokens" + (f" (${dollars})" if dollars else "")) if tok else ""
+
+
+def _sev(r):
+    return f" ({r['severity']})" if r.get("severity") else ""
+
+
 def write_markdown(results, run_dir, cfg):
+    u = usage_line(results)
     lines = [f"# QWatch report — {run_dir.name}",
-             f"\nTarget: {cfg['target']['url']}  \nResult: **{summary_line(results)}**\n",
+             f"\nTarget: {cfg['target']['url']}  \nResult: **{summary_line(results)}**"
+             + (f"  \nLLM: {u}" if u else "") + "\n",
              "| Test | Area | Verdict | Time | Reason |", "|---|---|---|---|---|"]
     for r in results:
         icon = "✅" if r["verdict"] == "pass" else "❌"
         tries = f" ({r['attempts']} tries)" if r.get("attempts", 1) > 1 else ""
-        lines.append(f"| {r['id']} | {r['area']} | {icon} {r['verdict']} | {r.get('duration', 0)}s{tries} | {r['reason']} |")
+        lines.append(f"| {r['id']} | {r['area']} | {icon} {r['verdict']}{_sev(r)} | {r.get('duration', 0)}s{tries} | {r['reason']} |")
     for r in results:
         lines.append(f"\n## {r['id']}: {r['title']}\n\nExpected: {r['expected']}\n")
+        if r.get("severity"):
+            lines.append(f"Severity: **{r['severity']}**  \nActual: {r.get('actual') or r['reason']}\n")
         for i, s in enumerate(r["steps"], 1):
             shot = f" ([shot](shots/{r['id']}/{s['screenshot']}))" if s["screenshot"] else ""
             lines.append(f"{i}. `{s['action']}` {s['args']} → {s['result']}{shot}")
@@ -43,7 +58,7 @@ def write_html(results, run_dir, cfg):
 
     rows = "".join(
         f"<tr class={r['verdict']}><td>{html.escape(r['id'])}</td><td>{html.escape(r['area'])}</td>"
-        f"<td>{r['verdict']}</td><td>{html.escape(r['reason'])}</td></tr>" for r in results)
+        f"<td>{r['verdict']}{html.escape(_sev(r))}</td><td>{html.escape(r['reason'])}</td></tr>" for r in results)
     details = ""
     for r in results:
         steps = "".join(
@@ -51,7 +66,7 @@ def write_html(results, run_dir, cfg):
             f"{html.escape(s['result'])}{img(r['id'], s['screenshot']) if s['screenshot'] else ''}</li>"
             for s in r["steps"])
         issues = "".join(f"<li>{html.escape(e)}</li>" for e in r.get("evidence", []))
-        details += (f"<details><summary>{r['verdict'].upper()} — {html.escape(r['id'])}: "
+        details += (f"<details><summary>{r['verdict'].upper()}{html.escape(_sev(r))} — {html.escape(r['id'])}: "
                     f"{html.escape(r['title'])}</summary><ol>{steps}</ol>"
                     + (f"<p><b>Issues detected:</b></p><ul>{issues}</ul>" if issues else "")
                     + "</details>")
@@ -81,7 +96,11 @@ def write_junit(results, run_dir):
     ET.ElementTree(suite).write(run_dir / "junit.xml", encoding="utf-8", xml_declaration=True)
 
 
-def write_json(results, run_dir):
+def write_json(results, run_dir, cfg=None):
+    env = {"time": datetime.now().isoformat()}
+    if cfg:
+        env.update(target=cfg["target"]["url"], model=cfg["llm"]["model"],
+                   browser=next((r["browser"] for r in results if r.get("browser")), ""))
     (run_dir / "results.json").write_text(
-        json.dumps({"time": datetime.now().isoformat(), "results": results}, indent=2, default=str),
+        json.dumps({**env, "results": results}, indent=2, default=str),
         encoding="utf-8")

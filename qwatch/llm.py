@@ -7,7 +7,8 @@ import sys
 from openai import OpenAI
 
 DEFAULTS = {"model": "deepseek-chat", "base_url": "https://api.deepseek.com",
-            "api_key_env": "DEEPSEEK_API_KEY", "max_steps": 30}
+            "api_key_env": "DEEPSEEK_API_KEY", "max_steps": 30,
+            "price_in": 0.0, "price_out": 0.0}  # $ per 1M tokens; 0 = cost reporting off
 
 
 def client(cfg=DEFAULTS):
@@ -17,10 +18,11 @@ def client(cfg=DEFAULTS):
     return OpenAI(api_key=key, base_url=cfg["base_url"])
 
 
-def tool_loop(system, user, tools, cfg=DEFAULTS, max_steps=None, cl=None):
+def tool_loop(system, user, tools, cfg=DEFAULTS, max_steps=None, cl=None, usage=None):
     """Run an agentic loop. tools = {name: (schema, fn)}. cfg is the [llm] config section.
 
     Returns the model's final text reply, or None if max_steps was hit.
+    Pass a dict as `usage` to accumulate prompt/completion token counts into it.
     """
     cl = cl or client(cfg)
     model, max_steps = cfg["model"], max_steps or cfg["max_steps"]
@@ -30,7 +32,12 @@ def tool_loop(system, user, tools, cfg=DEFAULTS, max_steps=None, cl=None):
         {"role": "user", "content": user},
     ]
     for _ in range(max_steps):
-        msg = cl.chat.completions.create(model=model, messages=msgs, tools=schemas).choices[0].message
+        resp = cl.chat.completions.create(model=model, messages=msgs, tools=schemas)
+        u = getattr(resp, "usage", None)  # some providers omit usage
+        if usage is not None and u:
+            usage["prompt"] = usage.get("prompt", 0) + u.prompt_tokens
+            usage["completion"] = usage.get("completion", 0) + u.completion_tokens
+        msg = resp.choices[0].message
         msgs.append(msg)
         if not msg.tool_calls:
             return msg.content
@@ -42,6 +49,12 @@ def tool_loop(system, user, tools, cfg=DEFAULTS, max_steps=None, cl=None):
                 result = f"ERROR: {e}"
             msgs.append({"role": "tool", "tool_call_id": tc.id, "content": str(result)[:20000]})
     return None
+
+
+def cost(usage, cfg):
+    """Dollar cost of a usage dict under the [llm] price_in/price_out rates ($ per 1M tokens)."""
+    return round((usage.get("prompt", 0) * cfg.get("price_in", 0)
+                  + usage.get("completion", 0) * cfg.get("price_out", 0)) / 1e6, 4)
 
 
 def parse_json_reply(text):
