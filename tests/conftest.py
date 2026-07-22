@@ -32,8 +32,9 @@ class FakeClient:
         self.messages = []
         self.chat = NS(completions=NS(create=self._create))
 
-    def _create(self, model, messages, tools=None):
+    def _create(self, model, messages, tools=None, **kw):
         self.messages = messages
+        self.extra = kw
         turn = self.turns.pop(0)
         if isinstance(turn, str):
             msg = NS(content=turn, tool_calls=None)

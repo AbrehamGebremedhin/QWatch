@@ -8,7 +8,8 @@ from openai import OpenAI
 
 DEFAULTS = {"model": "deepseek-chat", "base_url": "https://api.deepseek.com",
             "api_key_env": "DEEPSEEK_API_KEY", "max_steps": 30,
-            "price_in": 0.0, "price_out": 0.0}  # $ per 1M tokens; 0 = cost reporting off
+            "price_in": 0.0, "price_out": 0.0,  # $ per 1M tokens; 0 = cost reporting off
+            "params": {}}  # provider-specific body knobs, e.g. {thinking = {type = "disabled"}}
 
 
 def client(cfg=DEFAULTS):
@@ -28,6 +29,8 @@ def tool_loop(system, user, tools, cfg=DEFAULTS, max_steps=None, cl=None, usage=
     model, max_steps = cfg["model"], max_steps or cfg["max_steps"]
     schemas = [{"type": "function", "function": s} for s, _ in tools.values()]
     tool_kw = {"tools": schemas} if schemas else {}  # providers reject an empty tools list
+    if cfg.get("params"):  # e.g. DeepSeek v4 needs thinking explicitly disabled — it defaults on
+        tool_kw["extra_body"] = cfg["params"]
     msgs = [
         {"role": "system", "content": system},
         {"role": "user", "content": user},

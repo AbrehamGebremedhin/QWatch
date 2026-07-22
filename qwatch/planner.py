@@ -28,7 +28,11 @@ Cover the main user flows and important edge cases (empty input, invalid input).
 Add "tags": ["smoke"] to the handful of critical-path cases a 3-minute smoke run should
 cover; omit tags on the rest. If a requirements document is provided, add a "requirement"
 field to each case naming the requirement (id or short text) it verifies, and ensure every
-requirement is covered by at least one case."""
+requirement is covered by at least one case.
+
+Runs may seed an auth token so tests start logged in. Any case that must start LOGGED OUT —
+login/signup flows, logout, "unauthenticated user is redirected" checks — must set
+"preauth": false so it gets a clean browser. Omit the field on all other cases."""
 
 UPDATE_SYSTEM = """You are a senior QA engineer updating an existing test plan after code changes.
 Explore the repository with the tools given to understand the changed behavior.

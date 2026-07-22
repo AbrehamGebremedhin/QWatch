@@ -29,6 +29,19 @@ def test_max_steps_hit_returns_none():
     assert llm.tool_loop("sys", "user", ADD, max_steps=3, cl=fc) is None
 
 
+def test_provider_params_passed_as_extra_body():
+    fc = FakeClient(["done"])
+    cfg = dict(llm.DEFAULTS, params={"thinking": {"type": "disabled"}})
+    llm.tool_loop("sys", "user", ADD, cfg=cfg, cl=fc)
+    assert fc.extra["extra_body"] == {"thinking": {"type": "disabled"}}
+
+
+def test_no_extra_body_when_params_unset():
+    fc = FakeClient(["done"])
+    llm.tool_loop("sys", "user", ADD, cl=fc)
+    assert "extra_body" not in fc.extra
+
+
 def test_usage_accumulates_across_turns():
     fc = FakeClient([[("add", '{"a": 2, "b": 3}')], "done"])
     usage = {}
