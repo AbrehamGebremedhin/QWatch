@@ -62,9 +62,12 @@ def test_repro_captured_on_failure(browserless, monkeypatch, cfg, tmp_path):
 
 def test_rate_limited_result_is_environment_not_defect(browserless, monkeypatch, cfg, tmp_path):
     monkeypatch.setattr(runner.llm, "tool_loop", lambda *a, **kw:
-                        '{"verdict":"fail","reason":"429 on every attempt","environment":true}')
+                        '{"verdict":"fail","reason":"429 on every attempt",'
+                        '"severity":"blocker","environment":true,"retry_after":60}')
     r = runner.run_case(CASE, cfg, tmp_path)
     assert r["environment"] and r["error"]  # retried like infra, never filed as a bug
+    assert r["retry_after"] == 60  # cool-off taken from the app, not guessed
+    assert "severity" not in r and "repro" not in r  # not a rated product defect
 
 
 def test_app_notes_injected_into_prompt(browserless, monkeypatch, cfg, tmp_path):
@@ -210,6 +213,51 @@ def test_retry_clears_infra_errors(cfg):
     with patch.object(runner, "run_case", flaky), patch("time.sleep"):
         r = runner.run_case_with_retry({}, cfg, None)
     assert r["verdict"] == "pass" and r["attempts"] == 3
+
+
+def test_rate_limited_retry_that_passes_is_recorded_as_pass(cfg):
+    calls = []
+
+    def throttled_then_ok(case, c, run_dir):
+        calls.append(1)
+        if len(calls) == 1:
+            return {"verdict": "fail", "error": True, "environment": True,
+                    "retry_after": 60, "reason": "429"}
+        return {"verdict": "pass", "reason": "worked once the limit cleared"}
+
+    slept = []
+    with patch.object(runner, "run_case", throttled_then_ok), patch("time.sleep", slept.append):
+        r = runner.run_case_with_retry({}, cfg, None)
+    assert r["verdict"] == "pass" and r["attempts"] == 2  # recovered run wins
+    assert slept == [60]  # the app's own window, not a guess
+
+
+def test_cooloff_falls_back_only_when_app_says_nothing(cfg):
+    cfg["run"] = dict(cfg["run"], retries=2, rate_limit_backoff=10)
+    slept = []
+    with patch.object(runner, "run_case", lambda *a: {"verdict": "fail", "error": True,
+                                                      "environment": True, "reason": "429"}), \
+         patch("time.sleep", slept.append):
+        runner.run_case_with_retry({}, cfg, None)
+    assert slept == [10, 20]  # no Retry-After and no documented limit -> escalating guess
+
+
+def test_cooloff_capped_so_a_bad_header_cannot_hang_the_run(cfg):
+    slept = []
+    with patch.object(runner, "run_case", lambda *a: {"verdict": "fail", "error": True,
+                                                      "environment": True, "retry_after": 99999}), \
+         patch("time.sleep", slept.append):
+        runner.run_case_with_retry({}, cfg, None)
+    assert slept == [runner.MAX_COOLOFF, runner.MAX_COOLOFF]
+
+
+def test_crash_retry_keeps_short_backoff(cfg):
+    slept = []
+    with patch.object(runner, "run_case", lambda *a: {"verdict": "fail", "error": True,
+                                                      "reason": "Runner error: boom"}), \
+         patch("time.sleep", slept.append):
+        runner.run_case_with_retry({}, cfg, None)
+    assert slept == [5, 10]  # crashes clear fast; no need for a rate-limit cool-off
 
 
 def test_genuine_failure_never_retried(cfg):

@@ -19,15 +19,19 @@ ISSUES DETECTED. Weigh them in your verdict and cite them in the reason when rel
 a page can look correct while a request behind it failed.
 
 RATE LIMITING IS NOT A BUG. HTTP 429, 503, or "too many requests" responses are caused by
-test load, not by the product. Never fail a test on them alone: wait a few seconds and retry
-the action once. If they persist, say so plainly in the reason and set "environment": true —
-that marks the result as an environment condition rather than a product defect.
+test load, not by the product. Never fail a test on them alone: wait and retry the action.
+If they persist, say so plainly in the reason and set "environment": true — that marks the
+result as an environment condition rather than a product defect, and the whole test is re-run
+after a cool-off. Set "retry_after" to how many seconds that cool-off should be, taken from
+the evidence rather than guessed: the Retry-After value shown in ISSUES DETECTED if there is
+one, otherwise the limit window documented in the app-behaviour notes above (a "5 requests per
+minute" limit means 60). Only omit it if neither source says anything.
 
 When done, reply (no tool call) with ONLY JSON:
 {"verdict": "pass" | "fail", "reason": "one or two sentences citing what you observed",
  "severity": "blocker" | "major" | "minor" | "cosmetic",
  "actual": "what actually happened, contrasted with the expected outcome",
- "environment": false,
+ "environment": false, "retry_after": 0,
  "repro": ["numbered steps a developer can follow on a FRESH account"]}
 severity and actual are for failures only — severity rates user impact: blocker = core flow
 unusable, major = feature broken, minor = wrong but usable, cosmetic = visual/text only.
@@ -84,13 +88,15 @@ def run_case(case, cfg, run_dir):
                     result["verdict"] = verdict.get("verdict", "fail")
                     result["reason"] = verdict.get("reason", str(verdict))
                     if result["verdict"] != "pass":
-                        result["severity"] = verdict.get("severity", "major")
-                        result["actual"] = verdict.get("actual", "")
-                        result["repro"] = verdict.get("repro", [])
                         if verdict.get("environment"):
-                            # rate limiting/throttling from test load — not a product defect,
-                            # so it retries like infra and never files an issue
+                            # throttled by test load, not a product defect: retry after the
+                            # app's own cool-off, and don't dress it up as a severity-rated bug
                             result["error"] = result["environment"] = True
+                            result["retry_after"] = verdict.get("retry_after") or 0
+                        else:
+                            result["severity"] = verdict.get("severity", "major")
+                            result["actual"] = verdict.get("actual", "")
+                            result["repro"] = verdict.get("repro", [])
             finally:
                 result["steps"] = b.steps
                 result["evidence"] = b.evidence
@@ -218,12 +224,23 @@ def signoff(results, cfg, usage=None):
         {}, cfg["llm"], max_steps=1, usage=usage) or ""
 
 
+MAX_COOLOFF = 300  # a worker thread is blocked while it waits; don't hang a run on a silly header
+
+
 def run_case_with_retry(case, cfg, run_dir):
-    """Retry infrastructure failures (error=True: crashes, step-cap) — never genuine test fails."""
+    """Retry infrastructure failures (error=True: crashes, step-cap, rate limits) — never
+    genuine test fails. Each attempt is a fresh run, so a retry that passes is returned as a
+    pass: a rate-limited test that succeeds once the limit clears is simply green."""
     retries = cfg["run"]["retries"]
     for attempt in range(1, retries + 2):
         result = run_case(case, cfg, run_dir)
         result["attempts"] = attempt
         if not result.get("error") or attempt > retries:
             return result
-        time.sleep(5 * attempt)  # ponytail: linear backoff, enough for LLM rate limits
+        if result.get("environment"):
+            # wait what the app actually asked for (Retry-After header, or the limit window
+            # the planner read out of the code); only guess if neither told us anything
+            wait = result.get("retry_after") or cfg["run"].get("rate_limit_backoff", 30) * 2 ** (attempt - 1)
+            time.sleep(min(wait, MAX_COOLOFF))
+        else:
+            time.sleep(5 * attempt)  # ponytail: linear backoff for crashes/step-cap

@@ -46,7 +46,13 @@ teardown = ""                        # e.g. "python reset_db.py"
 
 [run]
 workers = 0                          # parallel browsers; 0 = auto (2x CPU cores)
-retries = 2                          # extra attempts on infra errors (LLM/browser crash, step cap) — real test failures are never retried
+retries = 2                          # extra attempts on infra errors (LLM/browser crash, step cap,
+                                      # rate limits) — real test failures are never retried
+rate_limit_backoff = 30              # LAST-RESORT cool-off for a rate-limited (429/503) test.
+                                      # Normally the wait comes from the response's Retry-After
+                                      # header, or the limit window the planner read out of your
+                                      # code — this guess (doubling per attempt) is only used when
+                                      # neither says anything. Recover on retry = recorded as pass.
 
 [report]
 # markdown is always written; pick any extras: "html", "telegram", "slack", "discord", "email"

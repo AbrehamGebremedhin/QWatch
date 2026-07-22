@@ -47,7 +47,7 @@ class Browser:
             self.page.add_init_script(init_script)
         self.page.on("console", lambda m: self._note(f"console error: {m.text}") if m.type == "error" else None)
         self.page.on("pageerror", lambda e: self._note(f"page error: {e}"))
-        self.page.on("response", lambda r: self._note(f"HTTP {r.status}: {r.request.method} {r.url}") if r.status >= 400 else None)
+        self.page.on("response", self._on_response)
         self.page.on("requestfailed", lambda r: self._note(f"request failed: {r.method} {r.url} ({r.failure})"))
 
     def close(self):
@@ -61,6 +61,14 @@ class Browser:
         self.close()
 
     # -- internals ---------------------------------------------------------
+
+    def _on_response(self, r):
+        if r.status < 400:
+            return
+        # a throttled response usually states its own cool-off — that beats any guess we'd make
+        after = (r.headers or {}).get("retry-after", "") if r.status in (429, 503) else ""
+        self._note(f"HTTP {r.status}: {r.request.method} {r.url}"
+                   + (f" (Retry-After: {after})" if after else ""))
 
     def _note(self, line):
         # ponytail: cap + exact-dupe skip is enough to stop a failing poll loop flooding the transcript
