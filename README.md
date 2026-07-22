@@ -33,6 +33,14 @@ Reports: `report.md` + `results.json` + screenshots always; add `"html"`, `"tele
 `"slack"`, `"discord"`, `"email"` to `channels` in qwatch.toml for more (secrets via env
 vars — see qwatch.toml.example). Edit `.qwatch/testplan.json` by hand freely; it's yours.
 
+While planning, QWatch also writes `.qwatch/appnotes.md` — the operational behaviour it found
+in your code (rate limits, quotas, fire-and-forget endpoints, tolerated failures). Every run
+reads it, so a 429 from test load is reported as an environment condition instead of a bug.
+It's a plain file; edit it when QWatch missed something about your app.
+
+Failures come with **portable repro steps** written for a fresh account — never the session or
+content ids from the test user's run, which nobody else can open.
+
 QWatch remembers past runs in `.qwatch/history.json` and labels every failure
 *new failure*, *still failing (n runs)*, or *flaky* — and, for new failures on a local
 git repo, adds a suspected cause from the diff since the test last passed. To silence a

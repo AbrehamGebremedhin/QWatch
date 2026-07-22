@@ -67,13 +67,22 @@ def write_markdown(results, run_dir, cfg):
         lines.append(f"\n## {r['id']}: {r['title']}\n\nExpected: {r['expected']}\n")
         if r.get("severity"):
             lines.append(f"Severity: **{r['severity']}**  \nActual: {r.get('actual') or r['reason']}\n")
+        if r.get("repro"):
+            lines.append("Steps to reproduce (from a fresh account):\n")
+            lines += [f"{i}. {s}" for i, s in enumerate(r["repro"], 1)]
+            lines.append("")
         if r.get("suspect"):
             lines.append(f"Suspected cause: {r['suspect']}\n")
         if r.get("known"):
             lines.append(f"Known issue: {r['known']}\n")
+        last_shot = next((s["screenshot"] for s in reversed(r["steps"]) if s["screenshot"]), None)
+        if r["verdict"] != "pass" and last_shot:  # the failure state, inline so it travels with the report
+            lines.append(f"![state at failure](shots/{r['id']}/{last_shot})\n")
+        lines.append("<details><summary>Action log</summary>\n")
         for i, s in enumerate(r["steps"], 1):
             shot = f" ([shot](shots/{r['id']}/{s['screenshot']}))" if s["screenshot"] else ""
             lines.append(f"{i}. `{s['action']}` {s['args']} → {s['result']}{shot}")
+        lines.append("\n</details>")
         if r.get("evidence"):
             lines.append("\nIssues detected:")
             lines += [f"- {e}" for e in r["evidence"]]
@@ -82,26 +91,44 @@ def write_markdown(results, run_dir, cfg):
     return path
 
 
+# ponytail: failures embed only their last few frames, under a hard total budget — embedding
+# all 470 shots of a 33-test run produced a 97MB unopenable file. Full set stays in shots/.
+EMBED_LAST = 3
+EMBED_BUDGET = 8_000_000  # source bytes; keeps report.html emailable however big the suite gets
+
+
 def write_html(results, run_dir, cfg):
+    budget = EMBED_BUDGET
+
     def img(rid, name):
+        nonlocal budget
         p = run_dir / "shots" / rid / name
         if not p.exists():
             return ""
-        b64 = base64.b64encode(p.read_bytes()).decode()
-        return f'<img src="data:image/png;base64,{b64}" loading="lazy">'
+        data = p.read_bytes()
+        if len(data) > budget:
+            return ""  # budget spent; the screenshot is still on disk under shots/
+        budget -= len(data)
+        return f'<img src="data:image/png;base64,{base64.b64encode(data).decode()}" loading="lazy">'
 
     rows = "".join(
         f"<tr class={r['verdict']}><td>{html.escape(r['id'])}</td><td>{html.escape(r['area'])}</td>"
         f"<td>{r['verdict']}{html.escape(tags(r))}</td><td>{html.escape(r['reason'])}</td></tr>" for r in results)
     details = ""
     for r in results:
+        # a passing test needs no pictures; a failing one needs the frames around the failure
+        embed = {s["screenshot"] for s in r["steps"][-EMBED_LAST:]} if r["verdict"] != "pass" else set()
         steps = "".join(
             f"<li><code>{html.escape(s['action'])}</code> {html.escape(str(s['args']))} → "
-            f"{html.escape(s['result'])}{img(r['id'], s['screenshot']) if s['screenshot'] else ''}</li>"
+            f"{html.escape(s['result'])}"
+            f"{img(r['id'], s['screenshot']) if s['screenshot'] in embed else ''}</li>"
             for s in r["steps"])
+        repro = "".join(f"<li>{html.escape(str(s))}</li>" for s in r.get("repro", []))
         issues = "".join(f"<li>{html.escape(e)}</li>" for e in r.get("evidence", []))
         details += (f"<details><summary>{r['verdict'].upper()}{html.escape(tags(r))} — {html.escape(r['id'])}: "
-                    f"{html.escape(r['title'])}</summary><ol>{steps}</ol>"
+                    f"{html.escape(r['title'])}</summary>"
+                    + (f"<p><b>Steps to reproduce (fresh account):</b></p><ol>{repro}</ol>" if repro else "")
+                    + f"<p><b>Action log:</b></p><ol>{steps}</ol>"
                     + (f"<p><b>Issues detected:</b></p><ul>{issues}</ul>" if issues else "")
                     + "</details>")
     doc = f"""<!doctype html><meta charset="utf-8"><title>QWatch {run_dir.name}</title>

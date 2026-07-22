@@ -11,6 +11,7 @@ from . import llm
 
 PLAN_PATH = Path(".qwatch/testplan.json")
 PROPOSED_PATH = Path(".qwatch/testplan.proposed.json")
+NOTES_PATH = Path(".qwatch/appnotes.md")  # operational context for the run agent; yours to edit
 SKIP_DIRS = {".git", "node_modules", ".venv", "venv", "__pycache__", ".next",
              "dist", "build", "target", ".qwatch", "coverage", ".idea", ".vscode"}
 
@@ -18,10 +19,18 @@ PLAN_SYSTEM = """You are a senior QA engineer building a test plan for a web app
 Explore the repository with the tools given: read documentation (README, docs/) first,
 then routes/pages/forms and key business logic. Be selective — read what defines user-facing behavior.
 
-When you understand the app, reply (no tool call) with ONLY a JSON array of test cases:
-[{"id": "kebab-case-unique", "area": "short area name e.g. auth, checkout",
-  "title": "what is verified", "steps": ["natural language step", ...],
-  "expected": "observable expected outcome"}]
+When you understand the app, reply (no tool call) with ONLY a JSON object:
+{"notes": "operational context the test runner needs (see below)",
+ "cases": [{"id": "kebab-case-unique", "area": "short area name e.g. auth, checkout",
+   "title": "what is verified", "steps": ["natural language step", ...],
+   "expected": "observable expected outcome"}]}
+
+"notes" is short markdown covering the non-obvious operational behaviour you found in the
+code — rate limits and throttling (which endpoints, what limit, what status they return),
+quotas, retry/backoff, endpoints that are slow or fire-and-forget, background jobs, and
+anything whose failure is expected/tolerated rather than a bug. This is how the test runner
+avoids reporting an environment condition as a product defect. Omit anything you did not
+actually find in the code.
 
 Steps must be executable by a browser-driving agent (navigate, click, fill, verify text).
 Cover the main user flows and important edge cases (empty input, invalid input). 10-25 cases.
@@ -159,6 +168,17 @@ def _requirements(cfg):
     return p.read_text(encoding="utf-8", errors="replace")[:15000] if p.is_file() else val
 
 
+def split_reply(parsed):
+    """Accept both plan shapes: {"notes":..., "cases":[...]} or a bare legacy array."""
+    if isinstance(parsed, dict):
+        return parsed.get("cases", []), parsed.get("notes", "")
+    return parsed, ""
+
+
+def load_notes():
+    return NOTES_PATH.read_text(encoding="utf-8") if NOTES_PATH.exists() else ""
+
+
 def generate(cfg, usage=None, review=False):
     reqs = _requirements(cfg)
     user = f"Repository root is the tool root. The app runs at {cfg['target']['url']}. Build the test plan."
@@ -166,8 +186,11 @@ def generate(cfg, usage=None, review=False):
         user += f"\n\nRequirements to cover (link each case to one via its \"requirement\" field):\n{reqs}"
     reply = llm.tool_loop(PLAN_SYSTEM, user, repo_tools(cfg["target"]["repo"]),
                           cfg["llm"], max_steps=60, usage=usage)
-    cases = llm.parse_json_reply(reply)
+    cases, notes = split_reply(llm.parse_json_reply(reply))
     save_plan(cases, review=review)
+    if notes and not review:
+        NOTES_PATH.parent.mkdir(parents=True, exist_ok=True)
+        NOTES_PATH.write_text(notes, encoding="utf-8")
     return cases
 
 
@@ -180,7 +203,7 @@ def update(cfg, changes, area=None, usage=None):
             + f"Existing test cases in scope:\n{json.dumps(scope, indent=2)}")
     reply = llm.tool_loop(UPDATE_SYSTEM, user, repo_tools(cfg["target"]["repo"]),
                           cfg["llm"], max_steps=60, usage=usage)
-    new_scope = llm.parse_json_reply(reply)
+    new_scope, _ = split_reply(llm.parse_json_reply(reply))
     touched = {c["area"] for c in new_scope} | ({area} if area else set())
     new_ids = {c["id"] for c in new_scope}  # a case the model moved to a new area must not survive in its old one
     merged = [c for c in cases if c["area"] not in touched and c["id"] not in new_ids] + new_scope

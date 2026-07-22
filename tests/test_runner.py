@@ -4,7 +4,7 @@ from unittest.mock import patch
 
 import pytest
 
-from qwatch import runner
+from qwatch import planner, runner
 
 CASE = {"id": "t1", "area": "auth", "title": "t", "steps": ["go"], "expected": "ok"}
 
@@ -50,6 +50,32 @@ def test_fail_verdict_carries_severity_and_actual(browserless, monkeypatch, cfg,
     r = runner.run_case(CASE, cfg, tmp_path)
     assert r["verdict"] == "fail"
     assert r["severity"] == "blocker" and r["actual"] == "error page instead of receipt"
+
+
+def test_repro_captured_on_failure(browserless, monkeypatch, cfg, tmp_path):
+    monkeypatch.setattr(runner.llm, "tool_loop", lambda *a, **kw:
+                        '{"verdict":"fail","reason":"r","severity":"major",'
+                        '"repro":["Log in","Create a new chat session","Send any question"]}')
+    r = runner.run_case(CASE, cfg, tmp_path)
+    assert r["repro"] == ["Log in", "Create a new chat session", "Send any question"]
+
+
+def test_rate_limited_result_is_environment_not_defect(browserless, monkeypatch, cfg, tmp_path):
+    monkeypatch.setattr(runner.llm, "tool_loop", lambda *a, **kw:
+                        '{"verdict":"fail","reason":"429 on every attempt","environment":true}')
+    r = runner.run_case(CASE, cfg, tmp_path)
+    assert r["environment"] and r["error"]  # retried like infra, never filed as a bug
+
+
+def test_app_notes_injected_into_prompt(browserless, monkeypatch, cfg, tmp_path):
+    monkeypatch.chdir(tmp_path)
+    planner.NOTES_PATH.parent.mkdir(parents=True, exist_ok=True)
+    planner.NOTES_PATH.write_text("/api/mistakes is rate limited to 5/s", encoding="utf-8")
+    seen = {}
+    monkeypatch.setattr(runner.llm, "tool_loop", lambda system, user, *a, **kw:
+                        seen.update(user=user) or '{"verdict":"pass","reason":"ok"}')
+    runner.run_case(CASE, cfg, tmp_path)
+    assert "rate limited to 5/s" in seen["user"]
 
 
 def test_fail_without_severity_defaults_major(browserless, monkeypatch, cfg, tmp_path):

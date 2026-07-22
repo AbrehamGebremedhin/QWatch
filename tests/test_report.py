@@ -13,8 +13,9 @@ RESULTS = [
      "verdict": "fail", "reason": "<script>alert(1)</script>", "duration": 1.0, "attempts": 3,
      "severity": "major", "actual": "error page instead of receipt",
      "status": "new failure", "suspect": "Checkout API path changed in api.py",
+     "repro": ["Log in as any user", "Add any item to the cart", "Click Buy"],
      "tokens": {"prompt": 9000, "completion": 1000}, "cost": 0.005, "browser": "chromium 141",
-     "steps": [{"action": "click", "args": "button 'Buy'", "result": "ERROR: timeout", "screenshot": None}]},
+     "steps": [{"action": "click", "args": "button 'Buy'", "result": "ERROR: timeout", "screenshot": "001.png"}]},
 ]
 
 
@@ -55,6 +56,11 @@ def test_markdown(tmp_path, cfg):
     assert "Severity: **major**" in md and "Actual: error page instead of receipt" in md
     assert "Suspected cause: Checkout API path changed in api.py" in md
     assert "10,000 tokens ($0.005)" in md
+    # portable repro, and the failure frame inline so it travels with the report
+    assert "Steps to reproduce (from a fresh account):" in md
+    assert "2. Add any item to the cart" in md
+    assert "![state at failure](shots/bad-case/001.png)" in md
+    assert "![state at failure](shots/ok-case/" not in md  # passes get no inline image
 
 
 def test_junit(tmp_path):
@@ -66,14 +72,17 @@ def test_junit(tmp_path):
     assert fail is not None and "script" in fail.get("message")
 
 
-def test_html_escapes_and_inlines_shots(tmp_path, cfg):
-    shot = tmp_path / "shots" / "ok-case"
-    shot.mkdir(parents=True)
-    (shot / "001.png").write_bytes(b"\x89PNG-not-really")
+def test_html_escapes_and_embeds_only_failure_shots(tmp_path, cfg):
+    for rid in ("ok-case", "bad-case"):
+        d = tmp_path / "shots" / rid
+        d.mkdir(parents=True)
+        (d / "001.png").write_bytes(b"\x89PNG-not-really")
     doc = report.write_html(RESULTS, tmp_path, cfg).read_text(encoding="utf-8")
     assert "<script>alert(1)</script>" not in doc
     assert "&lt;script&gt;" in doc
-    assert "data:image/png;base64," in doc
+    # only the failing case embeds — passes would have bloated a real run to 93MB
+    assert doc.count("data:image/png;base64,") == 1
+    assert "Steps to reproduce" in doc and "Add any item to the cart" in doc
 
 
 def test_json_roundtrip_with_environment(tmp_path, cfg):

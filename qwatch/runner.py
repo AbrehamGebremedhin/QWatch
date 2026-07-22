@@ -5,7 +5,7 @@ import json
 import subprocess
 import time
 
-from . import llm
+from . import llm, planner
 from .browser import Browser
 
 RUN_SYSTEM = """You are a QA engineer executing one test case against a live website using browser tools.
@@ -18,12 +18,25 @@ Console errors, page errors, and failed network requests appear in snapshots und
 ISSUES DETECTED. Weigh them in your verdict and cite them in the reason when relevant —
 a page can look correct while a request behind it failed.
 
+RATE LIMITING IS NOT A BUG. HTTP 429, 503, or "too many requests" responses are caused by
+test load, not by the product. Never fail a test on them alone: wait a few seconds and retry
+the action once. If they persist, say so plainly in the reason and set "environment": true —
+that marks the result as an environment condition rather than a product defect.
+
 When done, reply (no tool call) with ONLY JSON:
 {"verdict": "pass" | "fail", "reason": "one or two sentences citing what you observed",
  "severity": "blocker" | "major" | "minor" | "cosmetic",
- "actual": "what actually happened, contrasted with the expected outcome"}
+ "actual": "what actually happened, contrasted with the expected outcome",
+ "environment": false,
+ "repro": ["numbered steps a developer can follow on a FRESH account"]}
 severity and actual are for failures only — severity rates user impact: blocker = core flow
-unusable, major = feature broken, minor = wrong but usable, cosmetic = visual/text only."""
+unusable, major = feature broken, minor = wrong but usable, cosmetic = visual/text only.
+
+"repro" (failures only) must be PORTABLE. The ids you saw — session ids, chat ids, generated
+content ids, URLs containing them — belong to this test user and are worthless to anyone else.
+Never cite them. Describe how to create the state instead: "create a new chat session and send
+any question", not "open /chat/07f04a64-...". Start from a fresh login and keep it to the
+shortest path that triggers the bug."""
 
 
 def expand_matrix(cases, cfg):
@@ -45,8 +58,10 @@ def expand_matrix(cases, cfg):
 def run_case(case, cfg, run_dir):
     shots = run_dir / "shots" / case["id"]
     shots.mkdir(parents=True, exist_ok=True)
-    user = (f"Site base URL: {cfg['target']['url']}\n\nTest case:\n{json.dumps(case, indent=2)}\n\n"
-            "Execute it now, starting with goto.")
+    notes = planner.load_notes()  # rate limits, quotas, tolerated failures found in the codebase
+    user = (f"Site base URL: {cfg['target']['url']}\n\n"
+            + (f"How this app behaves (from its codebase):\n{notes[:4000]}\n\n" if notes else "")
+            + f"Test case:\n{json.dumps(case, indent=2)}\n\nExecute it now, starting with goto.")
     # cases with "preauth": false get a clean, logged-out browser
     init_script = cfg["browser"].get("init_script", "") if case.get("preauth", True) else ""
     if init_script:
@@ -71,6 +86,11 @@ def run_case(case, cfg, run_dir):
                     if result["verdict"] != "pass":
                         result["severity"] = verdict.get("severity", "major")
                         result["actual"] = verdict.get("actual", "")
+                        result["repro"] = verdict.get("repro", [])
+                        if verdict.get("environment"):
+                            # rate limiting/throttling from test load — not a product defect,
+                            # so it retries like infra and never files an issue
+                            result["error"] = result["environment"] = True
             finally:
                 result["steps"] = b.steps
                 result["evidence"] = b.evidence
@@ -93,9 +113,13 @@ Hunt for anomalies: broken/dead links, error pages, requests that fail, stuck or
 states, obviously wrong or missing content, actions with no feedback. Be efficient — cover
 breadth, don't grind one page.
 
+HTTP 429/503 or "too many requests" is test load, not a product bug — ignore those.
+
 When done, reply (no tool call) with ONLY a JSON array of findings:
 [{"title": "short label", "severity": "blocker"|"major"|"minor"|"cosmetic",
-  "detail": "what you did and what was wrong", "url": "where it happened"}]
+  "detail": "what you did and what was wrong", "url": "where it happened",
+  "repro": ["portable steps from a fresh account — never cite session/content ids you saw,
+             say how to create that state instead"]}]
 Return [] if the app looked healthy. Only report real problems — no speculation."""
 
 
@@ -105,7 +129,10 @@ def explore(cfg, run_dir, area=None):
     shots = run_dir / "shots" / "explore"
     shots.mkdir(parents=True, exist_ok=True)
     focus = f"\nConcentrate on the '{area}' area of the app." if area else ""
-    user = (f"Site base URL: {cfg['target']['url']}{focus}\n\nStart exploring now with goto '/'.")
+    notes = planner.load_notes()
+    user = (f"Site base URL: {cfg['target']['url']}{focus}\n\n"
+            + (f"How this app behaves (from its codebase):\n{notes[:4000]}\n\n" if notes else "")
+            + "Start exploring now with goto '/'.")
     usage, findings, evidence, steps, visited = {}, [], [], [], []
     try:
         with Browser(cfg["target"]["url"], shots, headless=cfg["browser"]["headless"],
@@ -125,6 +152,7 @@ def explore(cfg, run_dir, area=None):
                         "title": f.get("title", "finding"), "expected": "no anomalies",
                         "verdict": "fail", "severity": f.get("severity", "minor"),
                         "reason": f.get("detail", ""), "actual": f.get("detail", ""),
+                        "repro": f.get("repro", []),
                         "steps": steps, "evidence": evidence, "visited": visited,
                         "duration": 0, "tokens": usage, "cost": llm.cost(usage, cfg["llm"])})
     if not results:  # a clean sweep is itself a reportable pass

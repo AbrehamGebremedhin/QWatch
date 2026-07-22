@@ -86,6 +86,28 @@ def test_plan_roundtrip_and_missing(tmp_path, monkeypatch):
     assert planner.load_plan() == [AUTH1]
 
 
+def test_split_reply_accepts_object_and_legacy_array():
+    assert planner.split_reply({"notes": "rate limit 5/s", "cases": [AUTH1]}) == ([AUTH1], "rate limit 5/s")
+    assert planner.split_reply([AUTH1]) == ([AUTH1], "")  # legacy bare array still works
+
+
+def test_generate_writes_appnotes(cfg, tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr(planner.llm, "tool_loop", lambda *a, **kw:
+                        json.dumps({"notes": "/api/mistakes is rate limited to 5/s (429)",
+                                    "cases": [AUTH1]}))
+    assert planner.generate(cfg) == [AUTH1]
+    assert "rate limited" in planner.load_notes()
+
+
+def test_review_does_not_write_appnotes(cfg, tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr(planner.llm, "tool_loop", lambda *a, **kw:
+                        json.dumps({"notes": "n", "cases": [AUTH1]}))
+    planner.generate(cfg, review=True)
+    assert planner.load_notes() == ""  # proposed plans leave live state untouched
+
+
 def test_generate_saves_parsed_reply(cfg, tmp_path, monkeypatch):
     monkeypatch.chdir(tmp_path)
     monkeypatch.setattr(planner.llm, "tool_loop", lambda *a, **kw: json.dumps([AUTH1]))
