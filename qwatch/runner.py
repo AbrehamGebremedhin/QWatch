@@ -84,7 +84,11 @@ def run_case(case, cfg, run_dir):
                     result.update(verdict="fail", error=True,
                                   reason=f"Step cap ({cfg['llm']['max_steps']}) hit — test never concluded.")
                 else:
-                    verdict = llm.parse_json_reply(reply)
+                    try:
+                        verdict = llm.parse_json_reply(reply)
+                    except Exception:  # malformed final answer — restating it is cheap, a full re-run is not
+                        verdict = llm.parse_json_reply(
+                            llm.retry_json(reply, cfg["llm"], usage=usage))
                     result["verdict"] = verdict.get("verdict", "fail")
                     result["reason"] = verdict.get("reason", str(verdict))
                     if result["verdict"] != "pass":
@@ -147,7 +151,10 @@ def explore(cfg, run_dir, area=None):
             try:
                 reply = llm.tool_loop(EXPLORE_SYSTEM, user, b.tools(), cfg["llm"],
                                       max_steps=cfg["llm"]["max_steps"] * 2, usage=usage)
-                findings = llm.parse_json_reply(reply) if reply else []
+                try:
+                    findings = llm.parse_json_reply(reply) if reply else []
+                except Exception:
+                    findings = llm.parse_json_reply(llm.retry_json(reply, cfg["llm"], usage=usage))
             finally:
                 evidence, steps, visited = b.evidence, b.steps, b.visited
     except Exception as e:

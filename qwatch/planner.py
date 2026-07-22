@@ -5,6 +5,7 @@ import os
 import re
 import urllib.error
 import urllib.request
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 from . import llm
@@ -15,40 +16,64 @@ NOTES_PATH = Path(".qwatch/appnotes.md")  # operational context for the run agen
 SKIP_DIRS = {".git", "node_modules", ".venv", "venv", "__pycache__", ".next",
              "dist", "build", "target", ".qwatch", "coverage", ".idea", ".vscode"}
 
-PLAN_SYSTEM = """You are a senior QA engineer building a test plan for a web application.
-Explore the repository with the tools given: read documentation (README, docs/) first,
-then routes/pages/forms and key business logic. Be selective — read what defines user-facing behavior.
+SURVEY_SYSTEM = """You are a senior QA engineer surveying a web application before its test plan
+is written. Explore the repository with the tools given: documentation (README, docs/) first,
+then routes/pages to map every user-facing surface.
 
-When you understand the app, reply (no tool call) with ONLY a JSON object:
+Reply (no tool call) with ONLY a JSON object:
 {"notes": "operational context the test runner needs (see below)",
- "cases": [{"id": "kebab-case-unique", "area": "short area name e.g. auth, checkout",
-   "title": "what is verified", "steps": ["natural language step", ...],
-   "expected": "observable expected outcome"}]}
+ "areas": [{"name": "short-kebab-area", "summary": "what this area does and its key flows",
+            "files": ["repo paths worth reading to test it"]}]}
+
+List EVERY distinct user-facing area — one per feature surface (auth, each major page, each
+flow). Err on the side of more areas: each one gets its own detailed plan next, so a missed
+area is untested forever.
 
 "notes" is short markdown covering the non-obvious operational behaviour you found in the
 code — rate limits and throttling (which endpoints, what limit, what status they return),
 quotas, retry/backoff, endpoints that are slow or fire-and-forget, background jobs, and
 anything whose failure is expected/tolerated rather than a bug. This is how the test runner
 avoids reporting an environment condition as a product defect. Omit anything you did not
-actually find in the code.
+actually find in the code."""
 
-Steps must be executable by a browser-driving agent (navigate, click, fill, verify text).
-Cover the main user flows and important edge cases (empty input, invalid input). 10-25 cases.
-Add "tags": ["smoke"] to the handful of critical-path cases a 3-minute smoke run should
-cover; omit tags on the rest. If a requirements document is provided, add a "requirement"
-field to each case naming the requirement (id or short text) it verifies, and ensure every
-requirement is covered by at least one case.
+CASE_RULES = """Steps must be executable by a browser-driving agent (navigate, click, fill,
+verify text). Add "tags": ["smoke"] to the critical-path cases a short smoke run should cover;
+omit tags on the rest.
 
 Runs may seed an auth token so tests start logged in. Any case that must start LOGGED OUT —
 login/signup flows, logout, "unauthenticated user is redirected" checks — must set
-"preauth": false so it gets a clean browser. Omit the field on all other cases."""
+"preauth": false so it gets a clean browser. Omit the field on all other cases.
+
+NEVER write a case that cannot actually be judged by such an agent:
+- it reads an accessibility tree, not pixels — no colour, styling, layout, animation or
+  screenshot-comparison assertions ("button turns green" is unverifiable; "an error message
+  appears" is fine)
+- it runs in one browser session of a few minutes — nothing that waits out a long timer,
+  a scheduled job, an email, or a date change
+- it drives the UI only — no case that needs devtools, direct API calls, or editing storage
+Rewrite such an intent into something observable, or leave it out."""
+
+AREA_SYSTEM = """You are a senior QA engineer writing the COMPLETE test plan for ONE area of a
+web application. Read the files you need with the tools given, then reply (no tool call) with
+ONLY a JSON array of test cases for THIS AREA:
+[{"id": "kebab-case-unique", "area": "<exactly the area name you were given>",
+  "title": "what is verified", "steps": ["natural language step", ...],
+  "expected": "observable expected outcome"}]
+
+Be thorough — this is the entire plan for the area, not a sample. Cover the happy path, each
+variant or option the code supports, empty and invalid input, error and empty states, and any
+behaviour the code treats specially. Typically 6-15 cases; more if the area warrants it.
+
+""" + CASE_RULES
 
 UPDATE_SYSTEM = """You are a senior QA engineer updating an existing test plan after code changes.
 Explore the repository with the tools given to understand the changed behavior.
 
 Reply (no tool call) with ONLY a JSON array: the complete, corrected set of test cases for the
 affected area(s) — keep still-valid cases (same ids), fix outdated ones, add cases for new behavior,
-omit cases for removed behavior. Same schema as the existing cases shown to you."""
+omit cases for removed behavior. Same schema as the existing cases shown to you.
+
+""" + CASE_RULES
 
 
 def fs_tools(root):
@@ -179,14 +204,60 @@ def load_notes():
     return NOTES_PATH.read_text(encoding="utf-8") if NOTES_PATH.exists() else ""
 
 
-def generate(cfg, usage=None, review=False):
-    reqs = _requirements(cfg)
-    user = f"Repository root is the tool root. The app runs at {cfg['target']['url']}. Build the test plan."
+def _merge_usage(dst, src):
+    for k, v in (src or {}).items():
+        dst[k] = dst.get(k, 0) + v
+
+
+def _plan_area(area, cfg, tools, reqs):
+    """One focused planning call for a single area. Returns (cases, usage)."""
+    u = {}
+    user = (f"Area: {area['name']}\nWhat it does: {area.get('summary', '')}\n"
+            f"Files worth reading: {', '.join(area.get('files', [])) or '(discover them yourself)'}\n"
+            f"The app runs at {cfg['target']['url']}.\n\nWrite the full test plan for this area.")
     if reqs:
-        user += f"\n\nRequirements to cover (link each case to one via its \"requirement\" field):\n{reqs}"
-    reply = llm.tool_loop(PLAN_SYSTEM, user, repo_tools(cfg["target"]["repo"]),
-                          cfg["llm"], max_steps=60, usage=usage)
-    cases, notes = split_reply(llm.parse_json_reply(reply))
+        user += (f"\n\nRequirements — link any case that verifies one via its \"requirement\" "
+                 f"field:\n{reqs}")
+    try:
+        reply = llm.tool_loop(AREA_SYSTEM, user, tools, cfg["llm"], max_steps=30, usage=u)
+        cases, _ = split_reply(llm.parse_json_reply(reply))
+    except Exception as e:
+        print(f"[plan] area '{area['name']}' failed: {e}")  # one bad area must not sink the plan
+        return [], u
+    for c in cases:
+        c.setdefault("area", area["name"])
+    return cases, u
+
+
+def generate(cfg, usage=None, review=False):
+    """Two-phase: survey the repo for areas, then plan each area in its own call. A single
+    reply cannot hold a thorough plan for a real app — output limits truncate it long before
+    coverage is complete."""
+    usage = {} if usage is None else usage
+    reqs = _requirements(cfg)
+    tools = repo_tools(cfg["target"]["repo"])
+    reply = llm.tool_loop(SURVEY_SYSTEM, f"Repository root is the tool root. The app runs at "
+                          f"{cfg['target']['url']}. Survey it.", tools, cfg["llm"],
+                          max_steps=40, usage=usage)
+    survey = llm.parse_json_reply(reply)
+    areas = survey.get("areas", []) if isinstance(survey, dict) else []
+    notes = survey.get("notes", "") if isinstance(survey, dict) else ""
+    print(f"[plan] {len(areas)} areas: {', '.join(a['name'] for a in areas)}")
+
+    cases = []
+    # areas are independent and each is an LLM round-trip, so fan them out
+    with ThreadPoolExecutor(max_workers=min(len(areas) or 1, 6)) as ex:
+        futs = [ex.submit(_plan_area, a, cfg, tools, reqs) for a in areas]
+        for f in futs:
+            got, u = f.result()
+            _merge_usage(usage, u)
+            cases += got
+
+    seen = set()  # ids must be unique across areas — later duplicates get suffixed
+    for c in cases:
+        if c["id"] in seen:
+            c["id"] = f"{c['id']}-{c.get('area', 'x')}"
+        seen.add(c["id"])
     save_plan(cases, review=review)
     if notes and not review:
         NOTES_PATH.parent.mkdir(parents=True, exist_ok=True)

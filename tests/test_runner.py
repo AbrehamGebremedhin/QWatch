@@ -52,6 +52,15 @@ def test_fail_verdict_carries_severity_and_actual(browserless, monkeypatch, cfg,
     assert r["severity"] == "blocker" and r["actual"] == "error page instead of receipt"
 
 
+def test_malformed_verdict_is_restated_not_retried(browserless, monkeypatch, cfg, tmp_path):
+    monkeypatch.setattr(runner.llm, "tool_loop", lambda *a, **kw: "Sure thing! verdict is pass")
+    monkeypatch.setattr(runner.llm, "retry_json",
+                        lambda bad, c, usage=None: '{"verdict":"pass","reason":"restated"}')
+    r = runner.run_case(CASE, cfg, tmp_path)
+    assert r["verdict"] == "pass" and r["reason"] == "restated"
+    assert not r.get("error")  # no longer burns three full re-runs on a parse failure
+
+
 def test_repro_captured_on_failure(browserless, monkeypatch, cfg, tmp_path):
     monkeypatch.setattr(runner.llm, "tool_loop", lambda *a, **kw:
                         '{"verdict":"fail","reason":"r","severity":"major",'

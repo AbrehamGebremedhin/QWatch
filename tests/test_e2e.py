@@ -6,7 +6,7 @@ import sys
 import pytest
 from conftest import FakeClient
 
-from qwatch import cli, llm
+from qwatch import cli, llm, planner
 
 CASES = [
     {"id": "home-loads", "area": "smoke", "title": "Home page shows heading",
@@ -108,7 +108,13 @@ def test_history_retest_and_known_issues(tmp_path, monkeypatch, site, chromium):
 def test_plan_command_writes_plan(tmp_path, monkeypatch, capsys):
     monkeypatch.chdir(tmp_path)
     (tmp_path / "qwatch.toml").write_text('[target]\nrepo = "."\nurl = "http://x/"\n')
-    monkeypatch.setattr(llm, "tool_loop", lambda *a, **kw: json.dumps(CASES))
+    def fake(system, user, *a, **kw):  # survey, then one call per area
+        if system is planner.SURVEY_SYSTEM:
+            return json.dumps({"notes": "", "areas": [{"name": c["area"], "summary": ""} for c in CASES]})
+        area = user.split("\n", 1)[0].removeprefix("Area: ")
+        return json.dumps([c for c in CASES if c["area"] == area])
+
+    monkeypatch.setattr(llm, "tool_loop", fake)
     monkeypatch.setattr(sys, "argv", ["qwatch", "plan"])
     cli.main()
     plan = json.loads((tmp_path / ".qwatch" / "testplan.json").read_text(encoding="utf-8"))

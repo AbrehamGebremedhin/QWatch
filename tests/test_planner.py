@@ -59,14 +59,20 @@ def test_requirements_file_or_literal_or_none(cfg, tmp_path):
     assert "REQ-2 checkout" in planner._requirements(cfg)
 
 
-def test_generate_passes_requirements_to_prompt(cfg, tmp_path, monkeypatch):
+def test_generate_passes_requirements_to_area_planners(cfg, tmp_path, monkeypatch):
     monkeypatch.chdir(tmp_path)
     cfg["target"]["requirements"] = "REQ-9 the widget must widget"
-    seen = {}
-    monkeypatch.setattr(planner.llm, "tool_loop",
-                        lambda system, user, *a, **kw: seen.update(user=user) or json.dumps([AUTH1]))
+    seen = []
+
+    def fake(system, user, *a, **kw):
+        if system is planner.SURVEY_SYSTEM:
+            return json.dumps({"notes": "", "areas": [{"name": "auth", "summary": "s"}]})
+        seen.append(user)
+        return json.dumps([AUTH1])
+
+    monkeypatch.setattr(planner.llm, "tool_loop", fake)
     planner.generate(cfg)
-    assert "REQ-9 the widget must widget" in seen["user"]
+    assert "REQ-9 the widget must widget" in seen[0]
 
 
 def test_save_plan_review_does_not_clobber(tmp_path, monkeypatch):
@@ -91,28 +97,64 @@ def test_split_reply_accepts_object_and_legacy_array():
     assert planner.split_reply([AUTH1]) == ([AUTH1], "")  # legacy bare array still works
 
 
-def test_generate_writes_appnotes(cfg, tmp_path, monkeypatch):
+def _two_phase(survey, per_area):
+    """Fake tool_loop: first call is the survey, each later call plans one area."""
+    def fake(system, user, *a, **kw):
+        if system is planner.SURVEY_SYSTEM:
+            return json.dumps(survey)
+        name = user.split("\n", 1)[0].removeprefix("Area: ")
+        return json.dumps(per_area[name])
+    return fake
+
+
+SURVEY = {"notes": "/api/mistakes is rate limited to 5/s (429)",
+          "areas": [{"name": "auth", "summary": "login"}, {"name": "shop", "summary": "buy"}]}
+
+
+def test_generate_plans_each_area_and_writes_appnotes(cfg, tmp_path, monkeypatch):
     monkeypatch.chdir(tmp_path)
-    monkeypatch.setattr(planner.llm, "tool_loop", lambda *a, **kw:
-                        json.dumps({"notes": "/api/mistakes is rate limited to 5/s (429)",
-                                    "cases": [AUTH1]}))
-    assert planner.generate(cfg) == [AUTH1]
+    monkeypatch.setattr(planner.llm, "tool_loop",
+                        _two_phase(SURVEY, {"auth": [AUTH1, AUTH2], "shop": [SHOP]}))
+    cases = planner.generate(cfg)
+    assert [c["id"] for c in cases] == ["login-ok", "login-bad", "buy"]  # every area planned
     assert "rate limited" in planner.load_notes()
+
+
+def test_generate_dedupes_ids_across_areas(cfg, tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    clash = dict(SHOP, id="login-ok", area="shop")  # same id emitted by two areas
+    monkeypatch.setattr(planner.llm, "tool_loop", _two_phase(SURVEY, {"auth": [AUTH1], "shop": [clash]}))
+    ids = [c["id"] for c in planner.generate(cfg)]
+    assert len(set(ids)) == len(ids) == 2
+
+
+def test_one_failing_area_does_not_sink_the_plan(cfg, tmp_path, monkeypatch, capsys):
+    monkeypatch.chdir(tmp_path)
+
+    def fake(system, user, *a, **kw):
+        if system is planner.SURVEY_SYSTEM:
+            return json.dumps(SURVEY)
+        if user.startswith("Area: auth"):
+            return "not json at all"
+        return json.dumps([SHOP])
+
+    monkeypatch.setattr(planner.llm, "tool_loop", fake)
+    assert [c["id"] for c in planner.generate(cfg)] == ["buy"]  # shop survived
+    assert "area 'auth' failed" in capsys.readouterr().out
 
 
 def test_review_does_not_write_appnotes(cfg, tmp_path, monkeypatch):
     monkeypatch.chdir(tmp_path)
-    monkeypatch.setattr(planner.llm, "tool_loop", lambda *a, **kw:
-                        json.dumps({"notes": "n", "cases": [AUTH1]}))
+    monkeypatch.setattr(planner.llm, "tool_loop", _two_phase(SURVEY, {"auth": [AUTH1], "shop": [SHOP]}))
     planner.generate(cfg, review=True)
     assert planner.load_notes() == ""  # proposed plans leave live state untouched
 
 
-def test_generate_saves_parsed_reply(cfg, tmp_path, monkeypatch):
+def test_generate_persists_the_plan(cfg, tmp_path, monkeypatch):
     monkeypatch.chdir(tmp_path)
-    monkeypatch.setattr(planner.llm, "tool_loop", lambda *a, **kw: json.dumps([AUTH1]))
-    assert planner.generate(cfg) == [AUTH1]
-    assert planner.load_plan() == [AUTH1]
+    monkeypatch.setattr(planner.llm, "tool_loop",
+                        _two_phase(SURVEY, {"auth": [AUTH1], "shop": [SHOP]}))
+    assert planner.generate(cfg) == planner.load_plan() == [AUTH1, SHOP]
 
 
 def test_update_replaces_touched_area_only(cfg, tmp_path, monkeypatch):

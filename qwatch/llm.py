@@ -36,6 +36,7 @@ def tool_loop(system, user, tools, cfg=DEFAULTS, max_steps=None, cl=None, usage=
         {"role": "user", "content": user},
     ]
     for _ in range(max_steps):
+        _elide_stale(msgs)
         resp = cl.chat.completions.create(model=model, messages=msgs, **tool_kw)
         u = getattr(resp, "usage", None)  # some providers omit usage
         if usage is not None and u:
@@ -53,6 +54,38 @@ def tool_loop(system, user, tools, cfg=DEFAULTS, max_steps=None, cl=None, usage=
                 result = f"ERROR: {e}"
             msgs.append({"role": "tool", "tool_call_id": tc.id, "content": str(result)[:20000]})
     return None
+
+
+KEEP_FULL = 3  # tool results kept verbatim; older ones are superseded by the newer page state
+
+
+def _elide_stale(msgs):
+    """Replace the body of all but the last few tool results in place.
+
+    The loop resends the whole transcript every step, and each browser tool result is a full
+    page snapshot — so a 45-step test pays for ~45 snapshots on its final call alone, and cost
+    grows quadratically with depth. The model reasons off the CURRENT page; older snapshots are
+    dead weight. ponytail: keeping the last 3 was enough in practice — raise KEEP_FULL if a
+    test needs to compare against a page it saw earlier.
+    """
+    tools = [i for i, m in enumerate(msgs) if isinstance(m, dict) and m.get("role") == "tool"]
+    for i in tools[:-KEEP_FULL]:
+        body = msgs[i].get("content", "")
+        if len(body) > 300:
+            msgs[i] = {**msgs[i],
+                       "content": body[:200] + f"\n... [{len(body)} chars elided — superseded]"}
+
+
+JSON_RETRY_SYSTEM = ("Your previous reply was supposed to be a single JSON value and could not "
+                     "be parsed. Return that same answer as valid JSON and nothing else — no "
+                     "prose, no code fences.")
+
+
+def retry_json(bad_reply, cfg=DEFAULTS, cl=None, usage=None):
+    """One corrective round-trip when a final reply isn't parseable JSON. Retrying the whole
+    test cannot fix a malformed answer; asking the model to restate it can."""
+    return tool_loop(JSON_RETRY_SYSTEM, f"Your reply was:\n{str(bad_reply)[:4000]}",
+                     {}, cfg, max_steps=1, cl=cl, usage=usage)
 
 
 def cost(usage, cfg):

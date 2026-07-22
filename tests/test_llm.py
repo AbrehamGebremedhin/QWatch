@@ -29,6 +29,30 @@ def test_max_steps_hit_returns_none():
     assert llm.tool_loop("sys", "user", ADD, max_steps=3, cl=fc) is None
 
 
+def test_stale_tool_results_elided_but_recent_kept():
+    msgs = [{"role": "system", "content": "s"}, {"role": "user", "content": "u"}]
+    msgs += [{"role": "tool", "tool_call_id": str(i), "content": f"snapshot {i} " + "x" * 5000}
+             for i in range(6)]
+    llm._elide_stale(msgs)
+    tools = [m for m in msgs if m["role"] == "tool"]
+    assert all("elided — superseded" in m["content"] for m in tools[:-llm.KEEP_FULL])
+    assert all(len(m["content"]) > 5000 for m in tools[-llm.KEEP_FULL:])  # current pages intact
+    assert [m["tool_call_id"] for m in tools] == [str(i) for i in range(6)]  # ids preserved
+
+
+def test_short_tool_results_left_alone():
+    msgs = [{"role": "tool", "tool_call_id": str(i), "content": "filled"} for i in range(6)]
+    llm._elide_stale(msgs)
+    assert all(m["content"] == "filled" for m in msgs)
+
+
+def test_retry_json_restates_a_malformed_reply():
+    fc = FakeClient(['{"verdict": "pass", "reason": "ok"}'])
+    out = llm.retry_json("Sure! Here you go -> verdict: pass", cl=fc)
+    assert llm.parse_json_reply(out) == {"verdict": "pass", "reason": "ok"}
+    assert "Sure! Here you go" in fc.messages[1]["content"]  # the bad reply is shown back
+
+
 def test_provider_params_passed_as_extra_body():
     fc = FakeClient(["done"])
     cfg = dict(llm.DEFAULTS, params={"thinking": {"type": "disabled"}})
