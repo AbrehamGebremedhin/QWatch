@@ -242,6 +242,9 @@ def generate(cfg, usage=None, review=False):
     survey = llm.parse_json_reply(reply)
     areas = survey.get("areas", []) if isinstance(survey, dict) else []
     notes = survey.get("notes", "") if isinstance(survey, dict) else ""
+    max_areas = cfg.get("plan", {}).get("max_areas", 0)
+    if max_areas:
+        areas = areas[:max_areas]  # tier depth cap — fewer areas planned (and billed)
     print(f"[plan] {len(areas)} areas: {', '.join(a['name'] for a in areas)}")
 
     cases = []
@@ -258,6 +261,11 @@ def generate(cfg, usage=None, review=False):
         if c["id"] in seen:
             c["id"] = f"{c['id']}-{c.get('area', 'x')}"
         seen.add(c["id"])
+    max_cases = cfg.get("plan", {}).get("max_cases", 0)
+    if max_cases and len(cases) > max_cases:
+        # keep the critical path under the cap: smoke-tagged cases survive truncation first
+        cases.sort(key=lambda c: 0 if "smoke" in c.get("tags", []) else 1)
+        cases = cases[:max_cases]
     save_plan(cases, review=review)
     if notes and not review:
         NOTES_PATH.parent.mkdir(parents=True, exist_ok=True)

@@ -14,7 +14,7 @@ def write(tmp_path, text):
 def test_defaults_fill_missing_sections(tmp_path):
     cfg = config.load(write(tmp_path, TARGET))
     assert cfg["llm"]["model"] == "deepseek-chat"
-    assert cfg["run"] == {"workers": 0, "retries": 2}
+    assert cfg["run"] == {"workers": 0, "retries": 2, "cost_cap": 0.0}
     assert cfg["browser"]["headless"] is True
     assert cfg["report"]["channels"] == ["markdown"]
 

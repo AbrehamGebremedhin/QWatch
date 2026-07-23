@@ -35,6 +35,25 @@ def test_get_job_is_tenant_scoped():
     assert db.get_job(jid, tenant_id=b) is None  # tenant b cannot read tenant a's job
 
 
+def test_tenant_carries_tier():
+    tid = db.create_tenant("acme", security.hash_key(security.new_api_key()), tier="pro")
+    assert db.get_tenant(tid)["tier"] == "pro"
+
+
+def test_default_tier_is_free():
+    tid, _ = _tenant()
+    assert db.get_tenant(tid)["tier"] == "free"
+
+
+def test_jobs_this_month_counts_only_this_tenant():
+    a, _ = _tenant("a")
+    b, _ = _tenant("b")
+    for _ in range(3):
+        db.create_job(a, "r", "https://x.example.com")
+    db.create_job(b, "r", "https://x.example.com")
+    assert db.jobs_this_month(a) == 3 and db.jobs_this_month(b) == 1
+
+
 def test_reset_stale_jobs():
     tid, _ = _tenant()
     jid = db.create_job(tid, "r", "https://x.example.com")

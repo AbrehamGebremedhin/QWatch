@@ -120,6 +120,18 @@ def test_generate_plans_each_area_and_writes_appnotes(cfg, tmp_path, monkeypatch
     assert "rate limited" in planner.load_notes()
 
 
+def test_plan_caps_limit_areas_and_cases(cfg, tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    survey = {"notes": "", "areas": [{"name": n, "summary": ""} for n in ("a", "b", "c")]}
+    per = {"a": [dict(AUTH1, id="a1", tags=["smoke"]), dict(AUTH1, id="a2")],
+           "b": [dict(AUTH1, id="b1")], "c": [dict(AUTH1, id="c1")]}
+    monkeypatch.setattr(planner.llm, "tool_loop", _two_phase(survey, per))
+    cfg["plan"] = {"max_areas": 2, "max_cases": 2}
+    ids = [c["id"] for c in planner.generate(cfg)]
+    assert len(ids) == 2  # capped from 3 planned areas' cases
+    assert "a1" in ids  # smoke-tagged case survives truncation
+
+
 def test_generate_dedupes_ids_across_areas(cfg, tmp_path, monkeypatch):
     monkeypatch.chdir(tmp_path)
     clash = dict(SHOP, id="login-ok", area="shop")  # same id emitted by two areas

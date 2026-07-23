@@ -9,12 +9,13 @@ DEFAULTS = {
     "target": {"repo": "", "url": "", "requirements": ""},
     "llm": llm.DEFAULTS,
     "browser": {"headless": True, "init_script": "", "a11y": False},
-    "run": {"workers": 0, "retries": 2},
+    "run": {"workers": 0, "retries": 2, "cost_cap": 0.0},  # cost_cap 0 = no budget limit
     "report": {"channels": ["markdown"], "signoff": False},
     "notify": {},
     "issues": {"repo": ""},
     "matrix": {"browsers": ["chromium"], "viewports": ["desktop"]},
     "hooks": {"setup": "", "teardown": ""},
+    "plan": {"max_areas": 0, "max_cases": 0},  # 0 = unlimited (Max tier); caps drive Free/Pro depth
 }
 
 

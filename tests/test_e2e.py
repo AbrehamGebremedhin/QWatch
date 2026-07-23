@@ -179,6 +179,23 @@ def test_teardown_runs_even_when_run_blows_up(tmp_path, monkeypatch):
     assert "reset" in ran  # finally-block teardown fired despite the crash
 
 
+def test_cost_cap_skips_remaining_cases(tmp_path, monkeypatch, cfg):
+    from types import SimpleNamespace
+    monkeypatch.chdir(tmp_path)
+    cases = [{"id": f"t{i}", "area": "x", "title": "t", "steps": [], "expected": "e"} for i in range(5)]
+    monkeypatch.setattr(cli.planner, "load_plan", lambda: cases)
+    monkeypatch.setattr(cli.runner, "repo_commit", lambda repo: "")
+    monkeypatch.setattr(cli.runner, "run_case_with_retry", lambda c, cfg, rd:
+                        dict(c, verdict="pass", reason="ok", duration=1.0, cost=0.20,
+                             tokens={}, attempts=1, steps=[], evidence=[]))
+    cfg["run"] = dict(cfg["run"], workers=1, cost_cap=0.5)
+    run_dir = tmp_path / "run"
+    run_dir.mkdir()
+    args = SimpleNamespace(cmd="run", changes=None, area=None, test=None, tag=None)
+    ran, skipped = cli._run_cases(args, cfg, run_dir, known={})
+    assert len(ran) == 3 and skipped == ["t3", "t4"]  # stopped once $0.60 crossed the $0.50 cap
+
+
 def test_run_filter_no_match_exits(tmp_path, monkeypatch):
     monkeypatch.chdir(tmp_path)
     (tmp_path / "qwatch.toml").write_text('[target]\nrepo = "."\nurl = "http://x/"\n')

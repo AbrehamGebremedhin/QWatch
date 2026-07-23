@@ -4,7 +4,7 @@ these test the HTTP layer, not real browser runs."""
 import pytest
 from fastapi.testclient import TestClient
 
-from qwatch_cloud import api, db, security, worker
+from qwatch_cloud import api, db, security, tiers, worker
 
 
 @pytest.fixture
@@ -63,6 +63,19 @@ def test_status_is_tenant_scoped(client, tenant, monkeypatch):
     db.create_tenant("other", security.hash_key(other_key))
     r = client.get(f"/runs/{jid}", headers={"Authorization": f"Bearer {other_key}"})
     assert r.status_code == 404  # cannot see another tenant's run
+
+
+def test_monthly_quota_blocks_over_limit(client, monkeypatch):
+    _resolves_public(monkeypatch)
+    monkeypatch.setattr(worker, "enqueue", lambda jid: None)
+    key = security.new_api_key()
+    db.create_tenant("freebie", security.hash_key(key), tier="free")  # free = 5 runs/mo
+    headers = {"Authorization": f"Bearer {key}"}
+    body = {"repo": "r", "url": "https://example.com"}
+    for _ in range(tiers.get("free")["monthly_runs"]):
+        assert client.post("/runs", json=body, headers=headers).status_code == 200
+    blocked = client.post("/runs", json=body, headers=headers)
+    assert blocked.status_code == 429 and "monthly run limit" in blocked.json()["detail"]
 
 
 def test_report_404_before_run_finishes(client, tenant, monkeypatch):

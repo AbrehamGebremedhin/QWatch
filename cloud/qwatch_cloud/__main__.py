@@ -5,7 +5,7 @@ import sys
 
 from cryptography.fernet import Fernet
 
-from . import db, security
+from . import db, security, tiers
 
 
 def main():
@@ -15,6 +15,8 @@ def main():
     sub.add_parser("init-db", help="Create the database tables")
     at = sub.add_parser("add-tenant", help="Provision a tenant; prints its API key ONCE")
     at.add_argument("name")
+    at.add_argument("--tier", default=tiers.DEFAULT_TIER, choices=list(tiers.TIERS),
+                    help="Plan tier (default: free)")
     at.add_argument("--github-token", help="Tenant GitHub token (stored encrypted at rest)")
     srv = sub.add_parser("serve", help="Run the API server")
     srv.add_argument("--host", default="127.0.0.1")
@@ -27,10 +29,13 @@ def main():
         db.init_db()
         print("database initialized")
     elif args.cmd == "add-tenant":
+        if args.github_token and not tiers.get(args.tier).get("secrets"):
+            sys.exit(f"the '{args.tier}' tier does not include secret custody — "
+                     f"omit --github-token or use a paid tier")
         key = security.new_api_key()
         enc = security.encrypt(args.github_token) if args.github_token else None
-        tid = db.create_tenant(args.name, security.hash_key(key), enc)
-        print(f"tenant {args.name} created: {tid}")
+        tid = db.create_tenant(args.name, security.hash_key(key), enc, tier=args.tier)
+        print(f"tenant {args.name} created: {tid} (tier: {args.tier})")
         print(f"API key (shown once, store it now): {key}")
     elif args.cmd == "serve":
         import uvicorn

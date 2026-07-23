@@ -10,7 +10,7 @@ from . import config
 SCHEMA = """
 create table if not exists tenants(
   id text primary key, name text, api_key_hash text unique,
-  github_token_enc text, created real);
+  github_token_enc text, tier text default 'free', created real);
 create table if not exists jobs(
   id text primary key, tenant_id text, repo text, url text,
   status text, cost real default 0, error text, run_dir text,
@@ -29,11 +29,12 @@ def init_db():
         c.executescript(SCHEMA)
 
 
-def create_tenant(name, api_key_hash, github_token_enc=None):
+def create_tenant(name, api_key_hash, github_token_enc=None, tier="free"):
     tid = uuid.uuid4().hex
     with connect() as c:
-        c.execute("insert into tenants(id,name,api_key_hash,github_token_enc,created) values(?,?,?,?,?)",
-                  (tid, name, api_key_hash, github_token_enc, time.time()))
+        c.execute("insert into tenants(id,name,api_key_hash,github_token_enc,tier,created) "
+                  "values(?,?,?,?,?,?)",
+                  (tid, name, api_key_hash, github_token_enc, tier, time.time()))
     return tid
 
 
@@ -72,6 +73,15 @@ def get_job(jid, tenant_id=None):
     with connect() as c:
         r = c.execute(q, args).fetchone()
     return dict(r) if r else None
+
+
+def jobs_this_month(tenant_id):
+    """Count a tenant's jobs in the last 30 days, for quota enforcement.
+    ponytail: rolling 30-day window; switch to calendar-month reset if billing needs it."""
+    since = time.time() - 30 * 86400
+    with connect() as c:
+        return c.execute("select count(*) from jobs where tenant_id=? and created>=?",
+                         (tenant_id, since)).fetchone()[0]
 
 
 def reset_stale_jobs():

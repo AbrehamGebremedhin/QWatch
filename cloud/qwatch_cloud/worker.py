@@ -14,7 +14,7 @@ import threading
 import time
 from pathlib import Path
 
-from . import config, db, security
+from . import config, db, security, tiers
 
 _q = queue.Queue()
 
@@ -40,18 +40,38 @@ def _loop():
             _q.task_done()
 
 
-def _write_config(workdir, job):
-    (workdir / "qwatch.toml").write_text(
-        f'[target]\nrepo = "{job["repo"]}"\nurl = "{job["url"]}"\n\n'
-        '[report]\nchannels = ["markdown", "html"]\n', encoding="utf-8")
+def _toml_value(v):
+    if isinstance(v, bool):
+        return "true" if v else "false"
+    if isinstance(v, (int, float)):
+        return repr(v)
+    if isinstance(v, list):
+        return "[" + ", ".join(_toml_value(x) for x in v) + "]"
+    return '"' + str(v).replace("\\", "\\\\").replace('"', '\\"') + '"'
+
+
+def _to_toml(cfg):
+    """Serialize the tier's config dict (one level of tables) to TOML for the engine to read."""
+    out = []
+    for section, body in cfg.items():
+        out.append(f"[{section}]")
+        out += [f"{k} = {_toml_value(v)}" for k, v in body.items()]
+        out.append("")
+    return "\n".join(out)
+
+
+def _write_config(workdir, job, tier):
+    cfg = tiers.engine_config(tier, job)
+    (workdir / "qwatch.toml").write_text(_to_toml(cfg), encoding="utf-8")
 
 
 def _subprocess_env(tenant):
     """Build the child env. Platform LLM key and the tenant's decrypted GitHub token go in here
-    and NOWHERE else — never logged, never returned in an API response."""
+    and NOWHERE else — never logged, never returned in an API response. Token custody is a paid
+    entitlement: tiers without it never get the token decrypted into a process."""
     env = os.environ.copy()
     env["DEEPSEEK_API_KEY"] = config.llm_key()  # engine's default api_key_env
-    if tenant.get("github_token_enc"):
+    if tenant.get("github_token_enc") and tiers.get(tenant.get("tier")).get("secrets"):
         env["GITHUB_TOKEN"] = security.decrypt(tenant["github_token_enc"])
     return env
 
@@ -63,7 +83,7 @@ def execute_job(jid):
     tenant = db.get_tenant(job["tenant_id"])
     workdir = config.storage_root() / job["tenant_id"] / jid
     workdir.mkdir(parents=True, exist_ok=True)
-    _write_config(workdir, job)
+    _write_config(workdir, job, tenant.get("tier", tiers.DEFAULT_TIER))
     env = _subprocess_env(tenant)
     db.update_job(jid, status="running")
 

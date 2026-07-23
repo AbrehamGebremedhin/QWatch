@@ -53,6 +53,13 @@ rate_limit_backoff = 30              # LAST-RESORT cool-off for a rate-limited (
                                       # header, or the limit window the planner read out of your
                                       # code — this guess (doubling per attempt) is only used when
                                       # neither says anything. Recover on retry = recorded as pass.
+cost_cap = 0                         # $ budget for one run; 0 = unlimited. Once metered cost
+                                      # crosses it, remaining tests are skipped (tier guard-rail).
+
+[plan]
+max_areas = 0                        # cap how many app areas get planned; 0 = every area (deep)
+max_cases = 0                        # cap total test cases; 0 = unlimited. Smoke-tagged cases
+                                      # survive truncation first, so the critical path is kept.
 
 [report]
 # markdown is always written; pick any extras: "html", "telegram", "slack", "discord", "email"

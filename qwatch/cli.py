@@ -2,7 +2,8 @@ import argparse
 import os
 import subprocess
 import sys
-from concurrent.futures import ThreadPoolExecutor, as_completed
+from collections import deque
+from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
 from datetime import datetime
 from pathlib import Path
 
@@ -53,6 +54,7 @@ def main():
     run_dir.mkdir(parents=True)
     known = history.known_issues()
 
+    skipped = []
     _hook(cfg, "setup")
     try:
         if args.cmd == "explore":
@@ -60,13 +62,13 @@ def main():
             for r in results:
                 print(f"  {r['verdict'].upper()}{report.tags(r)}: {r['title']} — {r['reason']}")
         else:
-            results = _run_cases(args, cfg, run_dir, known)
+            results, skipped = _run_cases(args, cfg, run_dir, known)
     finally:
         _hook(cfg, "teardown")  # always tears down test data, even if the run blew up
 
     report.write_json(results, run_dir, cfg)
     report.write_junit(results, run_dir)
-    md = report.write_markdown(results, run_dir, cfg)
+    md = report.write_markdown(results, run_dir, cfg, skipped=skipped)
     channels = cfg["report"]["channels"]
     u = report.usage_line(results)
     print(f"\n{report.summary_line(results)}{' — ' + u if u else ''} — {md}")
@@ -128,27 +130,49 @@ def _run_cases(args, cfg, run_dir, known):
 
     # each worker thread gets its own Playwright instance inside run_case
     # workers=0 → auto: I/O-bound (LLM round-trips), so 2x cores; capped by case count
-    workers = cfg["run"]["workers"] or (os.cpu_count() or 2) * 2
+    workers = min(cfg["run"]["workers"] or (os.cpu_count() or 2) * 2, len(cases))
+    cost_cap = cfg["run"].get("cost_cap", 0)
     past_runs = history.load()
-    results = [None] * len(cases)
-    with ThreadPoolExecutor(max_workers=min(workers, len(cases))) as ex:
-        futs = {ex.submit(runner.run_case_with_retry, c, cfg, run_dir): i for i, c in enumerate(cases)}
-        for done, fut in enumerate(as_completed(futs), 1):
-            r = results[futs[fut]] = fut.result()
-            past = past_runs.get(r["id"], [])
-            r["status"] = history.classify(r["verdict"], r.get("error"), past)
-            if r["verdict"] != "pass" and r["id"] in known:
-                r["known"] = known[r["id"]]
-            if r["status"] == "new failure" and history.last_green(past):
-                r["last_green"] = history.last_green(past)
-            tries = f", try {r['attempts']}" if r.get("attempts", 1) > 1 else ""
-            print(f"[{done}/{len(cases)}] {r['id']}: {r['verdict'].upper()}{report.tags(r)} ({r['duration']}s{tries}) — {r['reason']}")
+    results, spent, done = {}, 0.0, 0
+    queue = deque(enumerate(cases))
+    # feed the pool case by case: once the run's metered cost crosses the cap we stop
+    # submitting, let the in-flight ones finish, and skip the rest (tier budget guard)
+    with ThreadPoolExecutor(max_workers=workers) as ex:
+        pending, stop = {}, False
 
-    history.record(results, run_dir.name, runner.repo_commit(cfg["target"]["repo"]))
-    for r in results:
+        def fill():
+            while queue and len(pending) < workers and not stop:
+                i, c = queue.popleft()
+                pending[ex.submit(runner.run_case_with_retry, c, cfg, run_dir)] = i
+
+        fill()
+        while pending:
+            finished, _ = wait(pending, return_when=FIRST_COMPLETED)
+            for fut in finished:
+                r = results[pending.pop(fut)] = fut.result()
+                done += 1
+                spent += r.get("cost", 0)
+                past = past_runs.get(r["id"], [])
+                r["status"] = history.classify(r["verdict"], r.get("error"), past)
+                if r["verdict"] != "pass" and r["id"] in known:
+                    r["known"] = known[r["id"]]
+                if r["status"] == "new failure" and history.last_green(past):
+                    r["last_green"] = history.last_green(past)
+                tries = f", try {r['attempts']}" if r.get("attempts", 1) > 1 else ""
+                print(f"[{done}/{len(cases)}] {r['id']}: {r['verdict'].upper()}{report.tags(r)} ({r['duration']}s{tries}) — {r['reason']}")
+                if cost_cap and spent >= cost_cap:
+                    stop = True
+            fill()
+
+    ran = [results[i] for i in sorted(results)]
+    skipped = [c["id"] for _, c in queue]
+    if skipped:
+        print(f"\n⚠️  Cost cap ${cost_cap} reached (${spent:.4f} spent) — {len(skipped)} case(s) skipped.")
+    history.record(ran, run_dir.name, runner.repo_commit(cfg["target"]["repo"]))
+    for r in ran:
         if r.get("last_green"):
             runner.add_root_cause(r, cfg)
-    return results
+    return ran, skipped
 
 
 if __name__ == "__main__":

@@ -51,11 +51,13 @@ def _traceability(results):
     return out
 
 
-def write_markdown(results, run_dir, cfg):
+def write_markdown(results, run_dir, cfg, skipped=None):
     u = usage_line(results)
     lines = [f"# QWatch report — {run_dir.name}",
              f"\nTarget: {cfg['target']['url']}  \nResult: **{summary_line(results)}**"
-             + (f"  \nLLM: {u}" if u else "") + "\n",
+             + (f"  \nLLM: {u}" if u else "")
+             + (f"  \n⚠️ **{len(skipped)} case(s) skipped — run cost cap reached:** "
+                f"{', '.join(skipped)}" if skipped else "") + "\n",
              "| Test | Area | Verdict | Time | Reason |", "|---|---|---|---|---|"]
     for r in results:
         icon = "✅" if r["verdict"] == "pass" else "❌"

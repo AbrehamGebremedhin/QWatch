@@ -8,7 +8,7 @@ from fastapi import Depends, FastAPI, Header, HTTPException
 from fastapi.responses import FileResponse
 from pydantic import BaseModel
 
-from . import config, db, security, worker
+from . import config, db, security, tiers, worker
 
 
 @asynccontextmanager
@@ -42,6 +42,10 @@ def create_run(req: RunRequest, tenant=Depends(auth)):
         security.validate_target_url(req.url, allow_private=config.allow_private_targets())
     except ValueError as e:
         raise HTTPException(400, str(e))
+    limit = tiers.get(tenant.get("tier")).get("monthly_runs", 0)
+    if limit and db.jobs_this_month(tenant["id"]) >= limit:
+        raise HTTPException(429, f"monthly run limit reached for the '{tenant['tier']}' plan "
+                                 f"({limit}/mo) — upgrade to run more")
     jid = db.create_job(tenant["id"], req.repo, req.url)
     worker.enqueue(jid)
     return {"id": jid, "status": "queued"}

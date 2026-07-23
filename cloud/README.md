@@ -39,6 +39,28 @@ curl -XPOST localhost:8000/runs -H "Authorization: Bearer qw_..." \
   -H 'content-type: application/json' -d '{"repo":"owner/name","url":"https://staging.acme.com"}'
 ```
 
+## Plan tiers
+
+Each tenant has a tier (`free` / `pro` / `max`) that maps to engine limits and account quotas
+in `tiers.py`. The worker derives every run's `qwatch.toml` from the tier, so depth and feature
+gating flow through config values with no per-feature branches.
+
+| | Free | Pro | Max |
+|---|---|---|---|
+| Plan depth (cases) | ≤15, smoke-first | ≤40 | unlimited |
+| max_steps / retries | 25 / 1 | 45 / 2 | 80 / 3 |
+| Browser matrix | chromium | + mobile | 3 engines × 2 viewports |
+| Analyst features | report only | all | all |
+| Secret custody | ✕ | ✓ | ✓ |
+| Per-run cost cap | $0.30 | $2 | none (metered) |
+| Runs / month | 5 | 100* | unlimited* |
+
+\* placeholders — set the real numbers (and prices) in `tiers.py`. Enforced today: monthly-run
+quota (`429` at the API), per-run cost cap (engine skips remaining tests), plan depth, feature
+set, and secret custody (a no-custody tier never decrypts a token into a process — even if one
+is stored). `workers` stays low on every tier on purpose: it's our concurrency against the
+customer's site, so it's a safety limit, not a premium dial.
+
 ## Security posture
 
 | Concern | Status |
