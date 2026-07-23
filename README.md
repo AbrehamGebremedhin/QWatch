@@ -23,6 +23,7 @@ uv run qwatch run --area auth          # only one area
 uv run qwatch run --test login-works   # only one test
 uv run qwatch run --tag smoke          # only the critical-path cases
 uv run qwatch retest                   # re-run only what's currently failing
+uv run qwatch auth                     # log in once (Google/SSO) in a real browser; tests reuse it
 uv run qwatch explore                  # scriptless exploratory testing — hunt for anomalies, no plan
 uv run qwatch explore --area checkout  # ...focused on one area
 uv run qwatch run --area checkout --changes "rewrote coupon validation to server-side"
@@ -40,6 +41,13 @@ It's a plain file; edit it when QWatch missed something about your app.
 
 Failures come with **portable repro steps** written for a fresh account — never the session or
 content ids from the test user's run, which nobody else can open.
+
+**Auth:** third-party logins (Google, SSO) can't be scripted — Google deliberately blocks
+automated browsers. So run `qwatch auth` once: a real browser opens, you log in by hand, and
+the session (cookies + localStorage) is saved to `.qwatch/auth.json`; point `[browser]
+auth_state` at it and every test starts logged in. For apps where a token in localStorage is
+enough, `[browser] init_script` is the simpler option. Login/logout tests set `"preauth":
+false` to get a clean, logged-out browser regardless.
 
 QWatch remembers past runs in `.qwatch/history.json` and labels every failure
 *new failure*, *still failing (n runs)*, or *flaky* — and, for new failures on a local

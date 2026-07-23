@@ -28,10 +28,19 @@ max_steps = 30                       # per-test browser action cap
 headless = true
 # a11y = true                        # scan each page for basic WCAG issues (missing alt, unlabelled
                                       # inputs, nameless buttons) — surfaced as findings, no extra deps
-# Optional JS run before app code on every page load — e.g. seed a session token so
-# tests skip an un-automatable OAuth login. Cases with "preauth": false in the test
-# plan (e.g. login tests) get a clean browser without it.
+# Two ways to start tests logged in (third-party logins like Google can't be scripted —
+# Google blocks automated browsers — so you authenticate once and tests reuse the session):
+#
+#   auth_state — the robust one. Run `qwatch auth`: a real browser opens, you log in however
+#   the app needs (Google, SSO, magic link), and the session (cookies + localStorage) is saved.
+#   Handles httpOnly session cookies that init_script cannot.
+# auth_state = ".qwatch/auth.json"
+#
+#   init_script — JS run before app code on every page load; fine when a token in localStorage
+#   is all it takes. Simpler, but localStorage only.
 # init_script = "localStorage.setItem('token', '...')"
+#
+# Either way, cases with "preauth": false (login/logout/redirect tests) get a clean browser.
 
 [matrix]
 # Fan every test across engines × viewports. One of each (the default) = a single run with

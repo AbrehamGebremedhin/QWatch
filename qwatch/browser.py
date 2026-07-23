@@ -1,6 +1,7 @@
 """Playwright browser exposed as LLM tools. Text-only model: pages are read as
 aria snapshots; screenshots are captured per step for the human report."""
 
+from pathlib import Path
 from urllib.parse import urljoin, urlparse
 
 from playwright.sync_api import sync_playwright
@@ -31,7 +32,7 @@ _A11Y_JS = r"""() => {
 
 class Browser:
     def __init__(self, base_url, shots_dir, headless=True, init_script="",
-                 engine="chromium", viewport=None, a11y=False):
+                 engine="chromium", viewport=None, a11y=False, storage_state=""):
         self.base_url = base_url
         self.shots_dir = shots_dir
         self.steps = []  # [{action, args, result, screenshot}]
@@ -42,16 +43,24 @@ class Browser:
         self._pw = sync_playwright().start()
         self._browser = getattr(self._pw, engine).launch(headless=headless)
         self.version = f"{engine} {self._browser.version}"
-        self.page = self._browser.new_page(viewport=VIEWPORTS[viewport] if viewport else None)
+        ctx = {}
+        if viewport:
+            ctx["viewport"] = VIEWPORTS[viewport]
+        # a saved storage state carries a real logged-in session (cookies + localStorage) —
+        # captured once via `qwatch auth`, reused so tests skip an un-scriptable OAuth login
+        if storage_state and Path(storage_state).exists():
+            ctx["storage_state"] = storage_state
+        self._ctx = self._browser.new_context(**ctx)
         if init_script:  # runs before app JS on every navigation, e.g. to seed an auth token
-            self.page.add_init_script(init_script)
+            self._ctx.add_init_script(init_script)
+        self.page = self._ctx.new_page()
         self.page.on("console", lambda m: self._note(f"console error: {m.text}") if m.type == "error" else None)
         self.page.on("pageerror", lambda e: self._note(f"page error: {e}"))
         self.page.on("response", self._on_response)
         self.page.on("requestfailed", lambda r: self._note(f"request failed: {r.method} {r.url} ({r.failure})"))
 
     def close(self):
-        self._browser.close()
+        self._browser.close()  # closes the context too
         self._pw.stop()
 
     def __enter__(self):
@@ -155,3 +164,24 @@ class Browser:
             "wait": ({"name": "wait", "description": "Wait up to 30 seconds for the page to settle, then snapshot.",
                       "parameters": {"type": "object", "properties": {"seconds": {"type": "number"}}, "required": ["seconds"]}}, wait),
         }
+
+
+def capture_auth_state(url, out_path, wait_for_enter=input):
+    """Open a REAL (headed) browser at `url`, let a human log in however the app needs —
+    Google, SSO, magic link, whatever — then save the resulting session (cookies + local
+    storage) to out_path for tests to reuse. This is the answer to un-scriptable third-party
+    logins: a person does it once, the automation inherits the session.
+
+    wait_for_enter is injected so tests can drive it without a real console.
+    """
+    out = Path(out_path)
+    out.parent.mkdir(parents=True, exist_ok=True)
+    with sync_playwright() as p:
+        browser = p.chromium.launch(headless=False)  # headed: the human needs to see and click
+        ctx = browser.new_context()
+        ctx.new_page().goto(url)
+        wait_for_enter(f"\nA browser opened at {url}. Log in, then press Enter here to save "
+                       f"the session to {out}... ")
+        ctx.storage_state(path=str(out))
+        browser.close()
+    return out

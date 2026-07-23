@@ -7,7 +7,7 @@ from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
 from datetime import datetime
 from pathlib import Path
 
-from . import config, history, llm, notify, planner, report, runner
+from . import browser, config, history, llm, notify, planner, report, runner
 
 
 def main():
@@ -29,6 +29,9 @@ def main():
 
     sub.add_parser("retest", help="Re-run only the tests that are currently failing")
 
+    sub.add_parser("auth", help="Open a browser to log in once (Google/SSO); saves the session "
+                                "for tests to reuse")
+
     exp = sub.add_parser("explore", help="Scriptless exploratory testing — hunt for anomalies, no plan needed")
     exp.add_argument("--area", help="Concentrate exploration on this area")
 
@@ -37,6 +40,13 @@ def main():
 
     def plan_cost(usage):
         return f" [{usage['prompt'] + usage['completion']:,} tokens (${llm.cost(usage, cfg['llm'])})]" if usage else ""
+
+    if args.cmd == "auth":
+        dest = cfg["browser"].get("auth_state") or ".qwatch/auth.json"
+        out = browser.capture_auth_state(cfg["target"]["url"], dest)
+        print(f"Saved session to {out}. Set [browser] auth_state = \"{out}\" in qwatch.toml "
+              "if it isn't already, and runs will start logged in.")
+        return
 
     if args.cmd == "plan":
         usage = {}

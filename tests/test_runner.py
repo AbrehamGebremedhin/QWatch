@@ -79,6 +79,26 @@ def test_rate_limited_result_is_environment_not_defect(browserless, monkeypatch,
     assert "severity" not in r and "repro" not in r  # not a rated product defect
 
 
+def test_auth_state_passed_for_preauth_but_not_for_logged_out_cases(monkeypatch, cfg, tmp_path):
+    seen = {}
+
+    class CapturingBrowser(FakeBrowser):
+        def __init__(self, *a, **kw):
+            super().__init__(*a, **kw)
+            seen.update(kw)
+
+    monkeypatch.setattr(runner, "Browser", CapturingBrowser)
+    monkeypatch.setattr(runner.llm, "tool_loop", lambda *a, **kw: '{"verdict":"pass","reason":"ok"}')
+    cfg["browser"] = {"headless": True, "auth_state": ".qwatch/auth.json", "init_script": "seed"}
+
+    runner.run_case(dict(CASE), cfg, tmp_path)  # default preauth=True
+    assert seen["storage_state"] == ".qwatch/auth.json" and seen["init_script"] == "seed"
+
+    seen.clear()
+    runner.run_case(dict(CASE, preauth=False), cfg, tmp_path)  # a login test
+    assert seen["storage_state"] == "" and seen["init_script"] == ""  # clean, logged-out browser
+
+
 def test_app_notes_injected_into_prompt(browserless, monkeypatch, cfg, tmp_path):
     monkeypatch.chdir(tmp_path)
     planner.NOTES_PATH.parent.mkdir(parents=True, exist_ok=True)

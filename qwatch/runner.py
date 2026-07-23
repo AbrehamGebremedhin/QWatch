@@ -66,9 +66,11 @@ def run_case(case, cfg, run_dir):
     user = (f"Site base URL: {cfg['target']['url']}\n\n"
             + (f"How this app behaves (from its codebase):\n{notes[:4000]}\n\n" if notes else "")
             + f"Test case:\n{json.dumps(case, indent=2)}\n\nExecute it now, starting with goto.")
-    # cases with "preauth": false get a clean, logged-out browser
-    init_script = cfg["browser"].get("init_script", "") if case.get("preauth", True) else ""
-    if init_script:
+    # cases with "preauth": false get a clean, logged-out browser (no token, no saved session)
+    preauth = case.get("preauth", True)
+    init_script = cfg["browser"].get("init_script", "") if preauth else ""
+    auth_state = cfg["browser"].get("auth_state", "") if preauth else ""
+    if init_script or auth_state:
         user += "\nNote: the browser session is pre-authenticated — treat any 'log in' step as already satisfied."
     result = dict(case, steps=[])
     usage = {}
@@ -77,7 +79,7 @@ def run_case(case, cfg, run_dir):
         with Browser(cfg["target"]["url"], shots, headless=cfg["browser"]["headless"],
                      init_script=init_script, engine=case.get("_engine", "chromium"),
                      viewport=case.get("_viewport") if case.get("_viewport") != "desktop" else None,
-                     a11y=cfg["browser"].get("a11y", False)) as b:
+                     a11y=cfg["browser"].get("a11y", False), storage_state=auth_state) as b:
             try:
                 reply = llm.tool_loop(RUN_SYSTEM, user, b.tools(), cfg["llm"], usage=usage)
                 if reply is None:
@@ -147,7 +149,8 @@ def explore(cfg, run_dir, area=None):
     try:
         with Browser(cfg["target"]["url"], shots, headless=cfg["browser"]["headless"],
                      init_script=cfg["browser"].get("init_script", ""),
-                     a11y=cfg["browser"].get("a11y", False)) as b:
+                     a11y=cfg["browser"].get("a11y", False),
+                     storage_state=cfg["browser"].get("auth_state", "")) as b:
             try:
                 reply = llm.tool_loop(EXPLORE_SYSTEM, user, b.tools(), cfg["llm"],
                                       max_steps=cfg["llm"]["max_steps"] * 2, usage=usage)
