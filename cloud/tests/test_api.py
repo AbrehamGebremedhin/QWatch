@@ -4,7 +4,7 @@ these test the HTTP layer, not real browser runs."""
 import pytest
 from fastapi.testclient import TestClient
 
-from qwatch_cloud import api, db, security, tiers, worker
+from qwatch_cloud import api, db, github, security, tiers, worker
 
 
 @pytest.fixture
@@ -84,3 +84,112 @@ def test_report_404_before_run_finishes(client, tenant, monkeypatch):
     _, _, headers = tenant
     jid = client.post("/runs", json={"repo": "r", "url": "https://example.com"}, headers=headers).json()["id"]
     assert client.get(f"/runs/{jid}/report", headers=headers).status_code == 404
+
+
+# -- 6.A: repos (connect / configure / plan / run) ----------------------------
+
+def test_connect_hosted_repo_and_list(client, tenant, monkeypatch):
+    _resolves_public(monkeypatch)
+    _, _, headers = tenant
+    r = client.post("/repos", json={"full_name": "owner/site", "target_url": "https://staging.example.com"},
+                    headers=headers)
+    assert r.status_code == 200 and r.json()["full_name"] == "owner/site"
+    listed = client.get("/repos", headers=headers).json()["repos"]
+    assert [x["full_name"] for x in listed] == ["owner/site"]
+
+
+def test_connect_hosted_blocks_ssrf(client, tenant, monkeypatch):
+    monkeypatch.setattr(security.socket, "getaddrinfo", lambda *a, **k: [(2, 1, 6, "", ("127.0.0.1", 80))])
+    _, _, headers = tenant
+    r = client.post("/repos", json={"full_name": "o/r", "target_url": "http://localhost:3000"}, headers=headers)
+    assert r.status_code == 400 and "blocked" in r.json()["detail"]
+
+
+def test_connect_local_repo_allows_localhost(client, tenant):
+    _, _, headers = tenant
+    r = client.post("/repos", json={"full_name": "o/r", "target_url": "http://localhost:3000",
+                                    "execution": "local"}, headers=headers)
+    assert r.status_code == 200 and r.json()["execution"] == "local"  # local URLs skip the SSRF guard
+
+
+def test_configure_area_toggles_and_branches(client, tenant, monkeypatch):
+    _resolves_public(monkeypatch)
+    _, _, headers = tenant
+    rid = client.post("/repos", json={"full_name": "o/r", "target_url": "https://x.example.com"},
+                      headers=headers).json()["id"]
+    r = client.patch(f"/repos/{rid}", json={"enabled_areas": "auth,checkout", "branches": "main", "qa_on_commit": 1},
+                     headers=headers)
+    assert r.status_code == 200
+    assert r.json()["enabled_areas"] == "auth,checkout" and r.json()["qa_on_commit"] == 1
+
+
+def test_repo_plan_exposes_areas(client, tenant, monkeypatch):
+    _resolves_public(monkeypatch)
+    _, _, headers = tenant
+    rid = client.post("/repos", json={"full_name": "o/r", "target_url": "https://x.example.com"},
+                      headers=headers).json()["id"]
+    db.save_plan(rid, '[{"id":"a","area":"auth"},{"id":"b","area":"shop"}]')
+    body = client.get(f"/repos/{rid}/plan", headers=headers).json()
+    assert body["areas"] == ["auth", "shop"] and len(body["cases"]) == 2
+
+
+def test_run_repo_enqueues(client, tenant, monkeypatch):
+    _resolves_public(monkeypatch)
+    enq = []
+    monkeypatch.setattr(worker, "enqueue", enq.append)
+    _, _, headers = tenant
+    rid = client.post("/repos", json={"full_name": "o/r", "target_url": "https://x.example.com"},
+                      headers=headers).json()["id"]
+    r = client.post(f"/repos/{rid}/runs", headers=headers)
+    assert r.status_code == 200 and r.json()["status"] == "queued" and enq == [r.json()["id"]]
+
+
+def test_run_local_repo_is_rejected_until_agent(client, tenant):
+    _, _, headers = tenant
+    rid = client.post("/repos", json={"full_name": "o/r", "target_url": "http://localhost:3000",
+                                      "execution": "local"}, headers=headers).json()["id"]
+    r = client.post(f"/repos/{rid}/runs", headers=headers)
+    assert r.status_code == 409 and "runner agent" in r.json()["detail"]
+
+
+def test_repos_are_tenant_scoped(client, tenant, monkeypatch):
+    _resolves_public(monkeypatch)
+    _, _, headers = tenant
+    rid = client.post("/repos", json={"full_name": "o/r", "target_url": "https://x.example.com"},
+                      headers=headers).json()["id"]
+    other = security.new_api_key()
+    db.create_tenant("other", security.hash_key(other))
+    h2 = {"Authorization": f"Bearer {other}"}
+    assert client.patch(f"/repos/{rid}", json={"branches": "main"}, headers=h2).status_code == 404
+    assert client.get(f"/repos/{rid}/plan", headers=h2).status_code == 404
+
+
+# -- 6.A: GitHub App login (session cookie) -----------------------------------
+
+def test_session_cookie_authenticates(client):
+    tid = db.upsert_account_from_install("999", "octocat")
+    client.cookies.set("qw_session", security.sign_session(tid))
+    assert client.get("/repos", headers={}).status_code == 200
+    client.cookies.set("qw_session", "garbage")
+    assert client.get("/repos", headers={}).status_code == 401
+
+
+def test_github_login_flow_creates_account_and_session(client, monkeypatch):
+    monkeypatch.setenv("GITHUB_APP_SLUG", "qwatch-qa")
+    monkeypatch.setattr(github, "exchange_code", lambda code: "user-token")
+    monkeypatch.setattr(github, "github_user", lambda tok: {"login": "octocat"})
+
+    start = client.get("/auth/github", follow_redirects=False)
+    state = start.headers["location"].split("state=")[1]
+    cb = client.get(f"/auth/github/callback?code=abc&installation_id=42&state={state}",
+                    follow_redirects=False)
+    assert cb.status_code in (307, 302)
+    assert "qw_session" in cb.headers.get("set-cookie", "")
+    acct = db.tenant_by_installation("42")
+    assert acct and acct["github_login"] == "octocat"
+
+
+def test_github_callback_rejects_bad_state(client):
+    r = client.get("/auth/github/callback?code=abc&installation_id=42&state=forged",
+                   follow_redirects=False)
+    assert r.status_code == 400

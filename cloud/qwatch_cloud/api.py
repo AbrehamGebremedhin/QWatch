@@ -1,14 +1,19 @@
-"""HTTP API: bearer-auth, enqueue a run, poll status, serve the run's report.html.
-Tenant provisioning is an operator action (see __main__), not an endpoint — smaller attack surface."""
+"""HTTP API: dashboard login via GitHub App (session cookie) OR bearer API key (CI), connect
+and configure repos, view their plan, enqueue runs, poll status, serve reports.
+Tenant provisioning is either the GitHub App install (self-serve) or the operator CLI."""
 
+import json
+import secrets as _secrets
 from contextlib import asynccontextmanager
 from pathlib import Path
 
-from fastapi import Depends, FastAPI, Header, HTTPException
-from fastapi.responses import FileResponse
+from fastapi import Cookie, Depends, FastAPI, Header, HTTPException, Request
+from fastapi.responses import FileResponse, RedirectResponse
 from pydantic import BaseModel
 
-from . import config, db, security, tiers, worker
+from . import config, db, github, security, tiers, worker
+
+SESSION_TTL = 30 * 86400  # dashboard session lifetime (seconds)
 
 
 @asynccontextmanager
@@ -22,14 +27,155 @@ async def lifespan(app):
 app = FastAPI(title="QWatch Cloud", lifespan=lifespan)
 
 
-def auth(authorization: str = Header(None)):
-    if not authorization or not authorization.startswith("Bearer "):
-        raise HTTPException(401, "missing bearer token")
-    tenant = db.tenant_by_key_hash(security.hash_key(authorization[7:]))
+def auth(authorization: str = Header(None), qw_session: str = Cookie(None)):
+    """Accept a dashboard session cookie or a bearer API key; resolve to the account."""
+    tid = None
+    if authorization and authorization.startswith("Bearer "):
+        t = db.tenant_by_key_hash(security.hash_key(authorization[7:]))
+        tid = t["id"] if t else None
+    elif qw_session:
+        tid = security.read_session(qw_session, max_age=SESSION_TTL)
+    tenant = db.get_tenant(tid) if tid else None
     if not tenant:
-        raise HTTPException(401, "invalid api key")
+        raise HTTPException(401, "not authenticated")
     return tenant
 
+
+# -- GitHub App login ---------------------------------------------------------
+
+@app.get("/auth/github")
+def github_login():
+    """Send the user to install/authorize the GitHub App; stash a CSRF state in a cookie."""
+    state = _secrets.token_urlsafe(16)
+    resp = RedirectResponse(github.install_url(state))
+    resp.set_cookie("qw_oauth_state", state, httponly=True, samesite="lax", max_age=600)
+    return resp
+
+
+@app.get("/auth/github/callback")
+def github_callback(request: Request, code: str = "", installation_id: str = "",
+                    state: str = "", qw_oauth_state: str = Cookie(None)):
+    if not state or state != qw_oauth_state:
+        raise HTTPException(400, "invalid oauth state")
+    if not installation_id:
+        raise HTTPException(400, "install the app to connect an account")
+    login = ""
+    if code:
+        try:
+            login = github.github_user(github.exchange_code(code)).get("login", "")
+        except Exception:
+            login = ""  # identity is a nicety; the installation id is the real key
+    tid = db.upsert_account_from_install(installation_id, login)
+    resp = RedirectResponse(config.dashboard_url())
+    resp.set_cookie("qw_session", security.sign_session(tid), httponly=True,
+                    samesite="lax", max_age=SESSION_TTL)
+    resp.delete_cookie("qw_oauth_state")
+    return resp
+
+
+# -- repos: connect, configure, plan, run -------------------------------------
+
+class RepoConnect(BaseModel):
+    full_name: str
+    target_url: str
+    execution: str = "hosted"   # 'hosted' (cloud runs it) or 'local' (a runner agent does)
+    branches: str = "all"       # 'all' or comma-separated branch names
+
+
+class RepoUpdate(BaseModel):
+    target_url: str | None = None
+    branches: str | None = None
+    enabled_areas: str | None = None   # comma-separated; '' = all areas
+    qa_on_commit: int | None = None
+    execution: str | None = None
+
+
+def _check_hosted_url(url):
+    try:
+        security.validate_target_url(url, allow_private=config.allow_private_targets())
+    except ValueError as e:
+        raise HTTPException(400, str(e))
+
+
+@app.get("/github/repos")
+def installable_repos(tenant=Depends(auth)):
+    """Repos the account's installation can access — the pick-list for connecting one."""
+    if not tenant.get("github_installation_id"):
+        raise HTTPException(400, "no GitHub App installation for this account")
+    try:
+        return {"repos": github.list_repos(tenant["github_installation_id"])}
+    except Exception as e:
+        raise HTTPException(502, f"could not list repos from GitHub: {e}")
+
+
+@app.get("/repos")
+def list_repos(tenant=Depends(auth)):
+    return {"repos": db.list_repos(tenant["id"])}
+
+
+@app.post("/repos")
+def connect_repo(req: RepoConnect, tenant=Depends(auth)):
+    if req.execution not in ("hosted", "local"):
+        raise HTTPException(400, "execution must be 'hosted' or 'local'")
+    if req.execution == "hosted":
+        _check_hosted_url(req.target_url)  # local URLs run on the user's machine — not our concern
+    rid = db.create_repo(tenant["id"], req.full_name, req.target_url,
+                         branches=req.branches, execution=req.execution)
+    return db.get_repo(rid)
+
+
+def _owned_repo(repo_id, tenant):
+    repo = db.get_repo(repo_id, tenant_id=tenant["id"])  # scoped: no cross-account access
+    if not repo:
+        raise HTTPException(404, "repo not found")
+    return repo
+
+
+@app.patch("/repos/{repo_id}")
+def configure_repo(repo_id: str, req: RepoUpdate, tenant=Depends(auth)):
+    _owned_repo(repo_id, tenant)
+    fields = {k: v for k, v in req.model_dump().items() if v is not None}
+    if fields.get("execution") == "hosted" and fields.get("target_url"):
+        _check_hosted_url(fields["target_url"])
+    if fields:
+        db.update_repo(repo_id, **fields)
+    return db.get_repo(repo_id)
+
+
+@app.get("/repos/{repo_id}/plan")
+def get_repo_plan(repo_id: str, tenant=Depends(auth)):
+    """The persisted plan and its areas, for the plan view + area toggles. Empty until the
+    repo's first run generates one."""
+    _owned_repo(repo_id, tenant)
+    plan = db.get_plan(repo_id)
+    if not plan:
+        return {"cases": [], "areas": [], "generated": None}
+    cases = json.loads(plan["plan_json"])
+    areas = sorted({c.get("area", "") for c in cases} - {""})
+    return {"cases": cases, "areas": areas, "generated": plan["generated"]}
+
+
+def enqueue_repo_run(tenant, repo, commit_sha=None):
+    """Create + dispatch a run for a connected repo. Local-execution repos need a runner agent
+    (6.F) — dispatch to it isn't built yet, so reject rather than hang the job."""
+    if repo["execution"] == "local":
+        raise HTTPException(409, "local execution needs a runner agent (not yet available)")
+    limit = tiers.get(tenant.get("tier")).get("monthly_runs", 0)
+    if limit and db.jobs_this_month(tenant["id"]) >= limit:
+        raise HTTPException(429, f"monthly run limit reached for the '{tenant['tier']}' plan ({limit}/mo)")
+    jid = db.create_job(tenant["id"], repo["full_name"], repo["target_url"],
+                        repo_id=repo["id"], commit_sha=commit_sha)
+    worker.enqueue(jid)
+    return jid
+
+
+@app.post("/repos/{repo_id}/runs")
+def run_repo(repo_id: str, tenant=Depends(auth)):
+    repo = _owned_repo(repo_id, tenant)
+    return {"id": enqueue_repo_run(tenant, repo), "status": "queued"}
+
+
+# -- ad-hoc runs (unchanged) + status + dashboard list ------------------------
 
 class RunRequest(BaseModel):
     repo: str
@@ -38,10 +184,7 @@ class RunRequest(BaseModel):
 
 @app.post("/runs")
 def create_run(req: RunRequest, tenant=Depends(auth)):
-    try:
-        security.validate_target_url(req.url, allow_private=config.allow_private_targets())
-    except ValueError as e:
-        raise HTTPException(400, str(e))
+    _check_hosted_url(req.url)
     limit = tiers.get(tenant.get("tier")).get("monthly_runs", 0)
     if limit and db.jobs_this_month(tenant["id"]) >= limit:
         raise HTTPException(429, f"monthly run limit reached for the '{tenant['tier']}' plan "
@@ -51,7 +194,12 @@ def create_run(req: RunRequest, tenant=Depends(auth)):
     return {"id": jid, "status": "queued"}
 
 
-PUBLIC_JOB_FIELDS = ("id", "status", "cost", "error", "created", "finished")
+PUBLIC_JOB_FIELDS = ("id", "status", "cost", "error", "created", "finished", "repo", "commit_sha")
+
+
+@app.get("/runs")
+def list_runs(tenant=Depends(auth)):
+    return {"runs": [{k: j[k] for k in PUBLIC_JOB_FIELDS} for j in db.list_jobs(tenant["id"])]}
 
 
 @app.get("/runs/{jid}")

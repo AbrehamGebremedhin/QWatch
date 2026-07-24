@@ -33,3 +33,40 @@ def allow_private_targets():
 
 def job_timeout():
     return int(os.environ.get("QWATCH_CLOUD_JOB_TIMEOUT", "1800"))
+
+
+# -- GitHub App (self-serve connect, repo list, webhooks) ---------------------
+
+def github_app_id():
+    return os.environ.get("GITHUB_APP_ID", "")
+
+
+def github_app_slug():
+    """The app's URL slug, for the install link https://github.com/apps/<slug>/installations/new."""
+    return os.environ.get("GITHUB_APP_SLUG", "")
+
+
+def github_client_id():
+    return os.environ.get("GITHUB_CLIENT_ID", "")
+
+
+def github_client_secret():
+    return os.environ.get("GITHUB_CLIENT_SECRET", "")
+
+
+def github_webhook_secret():
+    return os.environ.get("GITHUB_WEBHOOK_SECRET", "")
+
+
+def github_private_key():
+    """The app's RSA private key (PEM), used to mint the app JWT. The env var may hold the PEM
+    text directly, or a path to the .pem file GitHub gives you."""
+    v = os.environ.get("GITHUB_APP_PRIVATE_KEY", "")
+    if v and "BEGIN" not in v:
+        return Path(v).read_text(encoding="utf-8")
+    return v
+
+
+def dashboard_url():
+    """Where /auth/github/callback sends the browser after login."""
+    return os.environ.get("QWATCH_CLOUD_DASHBOARD_URL", "/")

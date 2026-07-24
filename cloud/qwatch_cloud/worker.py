@@ -14,7 +14,7 @@ import threading
 import time
 from pathlib import Path
 
-from . import config, db, security, tiers
+from . import config, db, github, security, tiers
 
 _q = queue.Queue()
 
@@ -91,7 +91,13 @@ def _subprocess_env(tenant):
     entitlement: tiers without it never get the token decrypted into a process."""
     env = os.environ.copy()
     env["DEEPSEEK_API_KEY"] = config.llm_key()  # engine's default api_key_env
-    if tenant.get("github_token_enc") and tiers.get(tenant.get("tier")).get("secrets"):
+    has_custody = tiers.get(tenant.get("tier")).get("secrets")
+    if has_custody and tenant.get("github_installation_id"):
+        try:  # App accounts: a short-lived installation token for private-repo reads / issues
+            env["GITHUB_TOKEN"] = github.installation_token(tenant["github_installation_id"])
+        except Exception:
+            pass  # fall back to public access rather than failing the whole run
+    elif has_custody and tenant.get("github_token_enc"):  # legacy operator-provisioned PAT
         env["GITHUB_TOKEN"] = security.decrypt(tenant["github_token_enc"])
     return env
 

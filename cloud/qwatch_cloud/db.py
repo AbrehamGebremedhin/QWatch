@@ -10,7 +10,8 @@ from . import config
 SCHEMA = """
 create table if not exists tenants(
   id text primary key, name text, api_key_hash text unique,
-  github_token_enc text, tier text default 'free', created real);
+  github_token_enc text, github_installation_id text, github_login text,
+  tier text default 'free', created real);
 create table if not exists jobs(
   id text primary key, tenant_id text, repo text, url text,
   repo_id text, commit_sha text, log text,
@@ -59,6 +60,37 @@ def get_tenant(tenant_id):
     with connect() as c:
         r = c.execute("select * from tenants where id=?", (tenant_id,)).fetchone()
     return dict(r) if r else None
+
+
+def tenant_by_installation(installation_id):
+    with connect() as c:
+        r = c.execute("select * from tenants where github_installation_id=?",
+                      (str(installation_id),)).fetchone()
+    return dict(r) if r else None
+
+
+def upsert_account_from_install(installation_id, login, tier="free"):
+    """Map a GitHub App installation to an account, creating it on first sight. The installation
+    id is the stable identity — reinstalling/logging in again returns the same account."""
+    existing = tenant_by_installation(installation_id)
+    if existing:
+        if login and existing.get("github_login") != login:
+            with connect() as c:
+                c.execute("update tenants set github_login=? where id=?", (login, existing["id"]))
+        return existing["id"]
+    tid = uuid.uuid4().hex
+    with connect() as c:
+        c.execute("insert into tenants(id,name,github_installation_id,github_login,tier,created) "
+                  "values(?,?,?,?,?,?)",
+                  (tid, login or str(installation_id), str(installation_id), login, tier, time.time()))
+    return tid
+
+
+def list_jobs(tenant_id, limit=50):
+    with connect() as c:
+        return [dict(r) for r in c.execute(
+            "select * from jobs where tenant_id=? order by created desc limit ?",
+            (tenant_id, limit))]
 
 
 def create_job(tenant_id, repo, url, repo_id=None, commit_sha=None):

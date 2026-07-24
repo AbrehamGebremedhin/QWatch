@@ -47,3 +47,11 @@ def test_secret_custody_is_gated_by_tier():
     # free tier stores no token normally, but even if one exists it's never decrypted into a process
     assert "GITHUB_TOKEN" not in worker._subprocess_env({"tier": "free", "github_token_enc": enc})
     assert worker._subprocess_env({"tier": "pro", "github_token_enc": enc})["GITHUB_TOKEN"] == "ghp_secret"
+
+
+def test_app_installation_token_injected_for_app_accounts(monkeypatch):
+    monkeypatch.setattr(worker.github, "installation_token", lambda iid: f"ghs_{iid}")
+    env = worker._subprocess_env({"tier": "pro", "github_installation_id": "42"})
+    assert env["GITHUB_TOKEN"] == "ghs_42"  # App account gets a minted installation token
+    # no custody on free tier — even an installation gets no token in the process
+    assert "GITHUB_TOKEN" not in worker._subprocess_env({"tier": "free", "github_installation_id": "42"})

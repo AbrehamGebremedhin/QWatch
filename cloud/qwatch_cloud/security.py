@@ -49,6 +49,21 @@ def decrypt(token):
     return Fernet(config.secret_key()).decrypt(token.encode()).decode()
 
 
+# -- browser sessions (dashboard login) ---------------------------------------
+# Reuse the Fernet key: an encrypted+authenticated token carrying the account id, with a TTL
+# checked on read. No session table needed.
+
+def sign_session(tenant_id):
+    return Fernet(config.secret_key()).encrypt(tenant_id.encode()).decode()
+
+
+def read_session(cookie, max_age=None):
+    try:
+        return Fernet(config.secret_key()).decrypt(cookie.encode(), ttl=max_age).decode()
+    except Exception:
+        return None
+
+
 # -- api keys (store only the hash) -------------------------------------------
 
 def new_api_key():

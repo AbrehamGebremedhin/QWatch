@@ -23,7 +23,31 @@ GET /runs/{id}/report   ◀── report.html (auth-gated)
   meters cost from the engine's `results.json`.
 - **`api.py`** — FastAPI: bearer auth, create/poll runs, serve reports. Tenant-scoped so no
   tenant can read another's jobs.
+- **`github.py`** — GitHub App: user login (OAuth), app-JWT → installation tokens for
+  private-repo reads / issue filing, webhook signature verification.
 - **`__main__.py`** — operator CLI: `gen-key`, `init-db`, `add-tenant`, `serve`.
+
+## Self-serve onboarding (GitHub App)
+
+Accounts connect via a GitHub App install instead of the operator handing out tokens:
+`GET /auth/github` → install/authorize → `/auth/github/callback` creates the account (keyed by
+installation id) and sets a session cookie. The dashboard then connects repos (`POST /repos`),
+configures them (`PATCH /repos/{id}`: `branches`, `enabled_areas`, `qa_on_commit`, `execution`),
+views the persisted plan and its areas (`GET /repos/{id}/plan`), and runs them
+(`POST /repos/{id}/runs`). Endpoints accept either the session cookie or a bearer API key (CI).
+
+The App needs these env vars (register the app on GitHub, then set them):
+
+```sh
+export GITHUB_APP_ID=...            GITHUB_APP_SLUG=your-app-slug
+export GITHUB_CLIENT_ID=...         GITHUB_CLIENT_SECRET=...
+export GITHUB_APP_PRIVATE_KEY=...   # the .pem contents, or a path to it
+export GITHUB_WEBHOOK_SECRET=...    # shared secret for push-webhook verification
+export QWATCH_CLOUD_DASHBOARD_URL=https://app.example.com   # post-login redirect
+```
+
+Repos with `execution = "local"` (localhost dev servers) are configured here but run through a
+local runner agent — dispatch to it is the next slice (roadmap 6.F); running one now returns 409.
 
 ## Run it
 
@@ -82,8 +106,10 @@ customers, and each is called out where it bites:
   `worker.py` for a container-dispatching one, keep everything else.
 - **Proof of site ownership** — nothing yet stops a tenant pointing runs at a site they don't
   own. The GitHub App install is the intended ownership signal.
-- **GitHub App onboarding** — repo access + ownership proof + issue-filing identity in one
-  install (roadmap 5.8).
+- **GitHub App onboarding** ◑ — login, repo list, installation-token repo access, and webhook
+  signature verification are in (`github.py`); **proof of repo/site ownership** on connect is
+  still open — a tenant can connect a `full_name`/`target_url` pair without a check (SSRF still
+  guards hosted URLs; the installation token only reaches installed repos).
 - **Stripe metered billing** — cost is metered per job (`jobs.cost`); wiring it to Stripe is
   roadmap 5.7.
 - **Signed report URLs** — reports are auth-gated today; signed expiring URLs are the upgrade.
