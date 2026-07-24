@@ -133,11 +133,12 @@ def _gh_api(url, token):
         return json.loads(r.read())
 
 
-def gh_tools(owner, name):
+def gh_tools(owner, name, ref=None):
     """Read a public (or, with GITHUB_TOKEN set, private) GitHub repo with no local clone —
-    one Trees API call lists every file, read_file fetches raw content per path."""
+    one Trees API call lists every file, read_file fetches raw content per path. ref pins a
+    branch/commit (commit-triggered runs); without it, the repo's default branch is used."""
     token = os.environ.get("GITHUB_TOKEN", "")
-    branch = _gh_api(f"https://api.github.com/repos/{owner}/{name}", token)["default_branch"]
+    branch = ref or _gh_api(f"https://api.github.com/repos/{owner}/{name}", token)["default_branch"]
     tree = _gh_api(f"https://api.github.com/repos/{owner}/{name}/git/trees/{branch}?recursive=1", token)
     paths = [e["path"] for e in tree.get("tree", []) if e["type"] == "blob"
              and not any(part in SKIP_DIRS for part in Path(e["path"]).parts)]
@@ -162,10 +163,11 @@ def gh_tools(owner, name):
     return _schema(list_files, read_file)
 
 
-def repo_tools(repo):
-    """repo is either a local path or a github.com URL — dispatch to the matching reader."""
+def repo_tools(repo, ref=None):
+    """repo is either a local path or a github.com URL — dispatch to the matching reader.
+    ref pins a GitHub branch/commit; local repos always read the checked-out working tree."""
     m = _GH_RE.match(repo.strip())
-    return gh_tools(*m.groups()) if m else fs_tools(repo)
+    return gh_tools(*m.groups(), ref=ref) if m else fs_tools(repo)
 
 
 def load_plan():
@@ -235,7 +237,7 @@ def generate(cfg, usage=None, review=False):
     coverage is complete."""
     usage = {} if usage is None else usage
     reqs = _requirements(cfg)
-    tools = repo_tools(cfg["target"]["repo"])
+    tools = repo_tools(cfg["target"]["repo"], cfg["target"].get("ref") or None)
     reply = llm.tool_loop(SURVEY_SYSTEM, f"Repository root is the tool root. The app runs at "
                           f"{cfg['target']['url']}. Survey it.", tools, cfg["llm"],
                           max_steps=40, usage=usage)
@@ -280,7 +282,8 @@ def update(cfg, changes, area=None, usage=None):
     user = (f"The app at {cfg['target']['url']} changed. Change description:\n{changes}\n\n"
             + (f"Focus area: {area}\n\n" if area else "")
             + f"Existing test cases in scope:\n{json.dumps(scope, indent=2)}")
-    reply = llm.tool_loop(UPDATE_SYSTEM, user, repo_tools(cfg["target"]["repo"]),
+    reply = llm.tool_loop(UPDATE_SYSTEM, user,
+                          repo_tools(cfg["target"]["repo"], cfg["target"].get("ref") or None),
                           cfg["llm"], max_steps=60, usage=usage)
     new_scope, _ = split_reply(llm.parse_json_reply(reply))
     touched = {c["area"] for c in new_scope} | ({area} if area else set())

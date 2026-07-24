@@ -123,6 +123,9 @@ def _run_cases(args, cfg, run_dir, known):
         tok = f" [{usage['prompt'] + usage['completion']:,} tokens (${llm.cost(usage, cfg['llm'])})]" if usage else ""
         print(f"Plan updated: {len(updated)} case(s) in scope after changes.{tok}")
     cases = planner.load_plan()
+    allow = cfg.get("plan", {}).get("areas") or []  # UI/tier area allowlist; empty = run every area
+    if allow:
+        cases = [c for c in cases if c["area"] in allow]
     if args.cmd == "retest":
         failing = history.last_failing()
         cases = [c for c in cases if c["id"] in failing]

@@ -230,9 +230,23 @@ def test_repo_tools_local_path_uses_fs_tools(repo):
 
 def test_repo_tools_detects_github_url(monkeypatch):
     seen = {}
-    monkeypatch.setattr(planner, "gh_tools", lambda owner, name: seen.update(owner=owner, name=name) or {})
-    planner.repo_tools("https://github.com/AbrehamGebremedhin/SmartStudy")
-    assert seen == {"owner": "AbrehamGebremedhin", "name": "SmartStudy"}
+    monkeypatch.setattr(planner, "gh_tools",
+                        lambda owner, name, ref=None: seen.update(owner=owner, name=name, ref=ref) or {})
+    planner.repo_tools("https://github.com/AbrehamGebremedhin/SmartStudy", ref="dev")
+    assert seen == {"owner": "AbrehamGebremedhin", "name": "SmartStudy", "ref": "dev"}
+
+
+def test_gh_tools_ref_pins_branch_and_skips_default_lookup(monkeypatch):
+    calls = []
+
+    def fake_api(url, token):
+        calls.append(url)
+        return {"tree": []}  # default_branch would be needed only if ref were absent
+
+    monkeypatch.setattr(planner, "_gh_api", fake_api)
+    planner.gh_tools("o", "r", ref="feature-x")
+    assert not any(u.endswith("/repos/o/r") for u in calls)  # no default-branch lookup
+    assert any("git/trees/feature-x" in u for u in calls)    # tree read at the pinned ref
 
 
 def test_gh_tools_lists_files_and_reads_content(monkeypatch):

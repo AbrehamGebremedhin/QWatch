@@ -13,6 +13,8 @@ repo = "C:/path/to/your/site/repo"   # codebase QWatch reads to build the plan
 url = "http://localhost:3000"        # running site QWatch tests
 # requirements = "docs/requirements.md"  # optional: a spec file (or inline text) — the planner
                                       # links each case to a requirement and reports coverage
+# ref = "main"                        # optional: branch/commit to read for GitHub repos (commit-
+                                      # triggered runs pin this); local repos always read the working tree
 
 [llm]
 # Any OpenAI-compatible provider works — set base_url + model + api_key_env accordingly,
@@ -69,6 +71,8 @@ cost_cap = 0                         # $ budget for one run; 0 = unlimited. Once
 max_areas = 0                        # cap how many app areas get planned; 0 = every area (deep)
 max_cases = 0                        # cap total test cases; 0 = unlimited. Smoke-tagged cases
                                       # survive truncation first, so the critical path is kept.
+# areas = ["auth", "checkout"]       # run only these planned areas; omit/empty = run every area
+                                      # (the platform writes this from your per-repo area toggles)
 
 [report]
 # markdown is always written; pick any extras: "html", "telegram", "slack", "discord", "email"

@@ -6,7 +6,7 @@ from pathlib import Path
 from . import llm
 
 DEFAULTS = {
-    "target": {"repo": "", "url": "", "requirements": ""},
+    "target": {"repo": "", "url": "", "requirements": "", "ref": ""},  # ref = branch/commit to read (GitHub repos)
     "llm": llm.DEFAULTS,
     "browser": {"headless": True, "init_script": "", "a11y": False, "auth_state": ""},
     "run": {"workers": 0, "retries": 2, "cost_cap": 0.0},  # cost_cap 0 = no budget limit
@@ -15,7 +15,7 @@ DEFAULTS = {
     "issues": {"repo": ""},
     "matrix": {"browsers": ["chromium"], "viewports": ["desktop"]},
     "hooks": {"setup": "", "teardown": ""},
-    "plan": {"max_areas": 0, "max_cases": 0},  # 0 = unlimited (Max tier); caps drive Free/Pro depth
+    "plan": {"max_areas": 0, "max_cases": 0, "areas": []},  # 0 = unlimited; areas [] = run all, else allowlist
 }
 
 
