@@ -78,3 +78,9 @@ uv run pytest        # browser/e2e tests auto-skip if chromium isn't installed
 `cloud/` is a multi-tenant SaaS wrapper (FastAPI) that runs this CLI per tenant behind auth,
 a job queue, encrypted secrets, and SSRF-guarded targets — see [cloud/README.md](cloud/README.md).
 The engine stays a plain CLI; the service shells out to it.
+
+**Where it's going** (Phase 6 in [ROADMAP.md](ROADMAP.md)): a self-serve UI on top of this
+control plane — connect GitHub, pick a repo (or a local dev server via a `qwatch agent`
+runner), see the plan and select which areas to test, enable QA on each commit for the
+branches you choose, wire up your own chat/email channels, and manage the subscription. The
+engine doesn't change; the platform wraps it.

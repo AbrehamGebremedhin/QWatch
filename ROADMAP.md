@@ -85,6 +85,37 @@ and network-isolation parts deferred with rationale in `cloud/README.md`.
 | 5.7 | **Billing** ⚠️ deferred — Stripe metered billing on `jobs.cost` | M | Cost is captured; wiring is next |
 | 5.8 | **GitHub App onboarding** ⚠️ deferred — repo access + ownership proof + issue identity in one install | M | |
 
+## Phase 6 — Platform (Render-style UI over the engine)
+
+The self-serve product: people and orgs connect their VCS, pick a repo (or a local dev
+server), see the plan, choose which areas to test, turn on QA-per-commit for the branches
+they want, wire up their own chat/email channels, and manage the subscription — all from a
+UI. This is **5.5 + 5.7 + 5.8 finished, plus a frontend and a self-serve identity model**;
+it extends the `cloud/` control plane, it does not replace the engine. Build spine: A→B→C→F.
+Design detail (data model, API surface, agent protocol): [docs/platform.md](docs/platform.md).
+
+Decided: local projects execute via a **local runner agent** (F), not a cloud tunnel — a
+cloud worker cannot reach a user's `localhost`, and the engine is already a local CLI, so the
+agent is a thin loop that runs the same `plan`/`run` and uploads results.
+
+| # | Item | Effort | Notes |
+|---|------|--------|-------|
+| 6.A | **GitHub App + login + read-only dashboard** | L | Install = user/org identity + repo list + webhooks + issue identity in one; replaces the operator `add-tenant --github-token` flow. Dashboard lists repos + past runs (add `GET /runs`) and serves the existing HTML report. Other VCS deferred — GitHub only until a real GitLab/Bitbucket user asks. |
+| 6.B | **Per-repo config + persisted plan + area toggles** | M | New `repos`/`plans` tables. Plan **once**, store it, show its areas, let users select/unselect areas the run honors (`[plan] areas` allowlist — ~2-line engine change). Stops re-planning every run (was ~$0.08 each) and is what makes area-selection meaningful. |
+| 6.C | **Commit trigger + branch selection** | M | GitHub App `push` webhook → per-repo "these branches / all" → enqueue a run pinned to the commit. Engine tweak: `gh_tools` reads a passed ref, not always `default_branch`. Same enqueue path as today; only the trigger is new. |
+| 6.F | **Local runner agent** | M | `qwatch agent` device-code login → long-polls the control plane for this account's local jobs → runs the engine vs `localhost` + a local repo path → uploads results/report/shots. Reuses `worker._collect` metering on the upload side. Unlocks localhost targets **and** commit-triggered QA against local dev servers. |
+| 6.D | **Live progress** | M | Capture engine stdout per job to a log (it already prints `[done/total] id: VERDICT`). v1 = poll status + log; SSE tail is the upgrade. Per-test streaming deferred until polling feels slow. |
+| 6.E | **Channels from the UI** | S | Store per-account channel config + secrets (reuse Fernet), inject into the run exactly like the worker already does for the GitHub token. Engine already sends telegram/slack/discord/email. |
+| 6.G | **Stripe subscriptions from the UI** | M | Checkout + webhook → `accounts.tier`. Tier enforcement (quota, cost cap, depth, features, custody) already exists — this is just the wiring (roadmap 5.7). |
+
+Data model: `tenants`→`accounts` (+`kind: user|org`, `github_installation_id`,
+`stripe_customer_id`); new `repos` (target_url, branches, qa_on_commit, enabled_areas,
+`execution: hosted|local`), `plans` (repo_id, plan_json), `channels`, `runners`; `jobs`
+gains `repo_id`/`commit_sha`/`log`. SQLite stays until write concurrency demands Postgres.
+
+Still deferred (each added when a real user forces it): other-VCS abstraction, container
+egress isolation (the real SSRF defense before untrusted customers), durable queue.
+
 ---
 
 ## Suggested order
@@ -93,3 +124,7 @@ Phase 0 now. Then 1.1 → 1.2 → 1.3 → 2.1 → 2.2 — that sequence alone tu
 agent that says pass/fail" into "analyst that hands you an evidence-backed, severity-rated,
 history-aware bug report," which is the sellable difference. Exploratory mode (3.1) is the
 best demo feature for landing pages. Start Phase 5 only once 1.3 says what a run costs.
+
+Phase 6 is the product on top of the Phase 5 control plane: ship the spine 6.A → 6.B → 6.C →
+6.F (connect · pick repo · choose areas · QA per commit, hosted and local) before touching
+live-progress polish (6.D/6.E) or billing (6.G).
