@@ -56,16 +56,24 @@ def get(tier):
     return TIERS.get(tier, TIERS[DEFAULT_TIER])
 
 
-def engine_config(tier, job):
+def engine_config(tier, job, areas="", ref=""):
     """The qwatch.toml a run inherits from its tenant's tier, as a plain dict for the worker
-    to serialize. Feature/depth gating all flows through these values — no per-feature branches."""
+    to serialize. Feature/depth gating all flows through these values — no per-feature branches.
+    areas (comma-separated) and ref come from the job's repo config: per-repo area toggles and
+    the commit a commit-triggered run pins."""
     t = get(tier)
+    plan = dict(t["plan"])
+    if areas:
+        plan["areas"] = [a for a in areas.split(",") if a]  # engine allowlist; empty = all areas
+    target = {"repo": job["repo"], "url": job["url"]}
+    if ref:
+        target["ref"] = ref
     return {
-        "target": {"repo": job["repo"], "url": job["url"]},
+        "target": target,
         "llm": {"max_steps": t["max_steps"]},
         "browser": {"headless": True, "a11y": t["a11y"]},
         "run": {"workers": t["workers"], "retries": t["retries"], "cost_cap": t["cost_cap"]},
-        "plan": t["plan"],
+        "plan": plan,
         "matrix": t["matrix"],
         "report": {"channels": t["channels"], "signoff": t["signoff"]},
     }

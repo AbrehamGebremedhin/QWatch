@@ -60,9 +60,29 @@ def _to_toml(cfg):
     return "\n".join(out)
 
 
-def _write_config(workdir, job, tier):
-    cfg = tiers.engine_config(tier, job)
+def _write_config(workdir, job, tier, areas="", ref=""):
+    cfg = tiers.engine_config(tier, job, areas=areas, ref=ref)
     (workdir / "qwatch.toml").write_text(_to_toml(cfg), encoding="utf-8")
+
+
+def _write_plan(workdir, plan_json, notes_md=""):
+    """Drop a persisted plan straight into the workdir so the run reuses it (no plan LLM call)."""
+    qdir = workdir / ".qwatch"
+    qdir.mkdir(parents=True, exist_ok=True)
+    (qdir / "testplan.json").write_text(plan_json, encoding="utf-8")
+    if notes_md:
+        (qdir / "appnotes.md").write_text(notes_md, encoding="utf-8")
+
+
+def _persist_plan(workdir, repo_id, commit_sha=None):
+    """Save a freshly generated plan back to the repo so later runs reuse it."""
+    qdir = workdir / ".qwatch"
+    plan_file = qdir / "testplan.json"
+    if not plan_file.exists():
+        return
+    notes = qdir / "appnotes.md"
+    db.save_plan(repo_id, plan_file.read_text(encoding="utf-8"),
+                 notes.read_text(encoding="utf-8") if notes.exists() else "", commit_sha)
 
 
 def _subprocess_env(tenant):
@@ -81,19 +101,33 @@ def execute_job(jid):
     if not job:
         return
     tenant = db.get_tenant(job["tenant_id"])
+    repo = db.get_repo(job["repo_id"]) if job.get("repo_id") else None
     workdir = config.storage_root() / job["tenant_id"] / jid
     workdir.mkdir(parents=True, exist_ok=True)
-    _write_config(workdir, job, tenant.get("tier", tiers.DEFAULT_TIER))
+    _write_config(workdir, job, tenant.get("tier", tiers.DEFAULT_TIER),
+                  areas=repo["enabled_areas"] if repo else "",
+                  ref=job.get("commit_sha") or "")
     env = _subprocess_env(tenant)
     db.update_job(jid, status="running")
 
     run = lambda *a: subprocess.run(["qwatch", *a], cwd=workdir, env=env,
                                     capture_output=True, text=True, timeout=config.job_timeout())
-    plan = run("plan")
-    if plan.returncode != 0:
-        db.update_job(jid, status="failed", error=f"plan failed: {plan.stderr[-500:]}",
-                      finished=time.time())
-        return
+
+    # Plan once per repo, then reuse: a stored plan is written into the workdir and the plan
+    # LLM call is skipped. Ad-hoc runs (no repo) or a repo's first run plan now — and if the
+    # run belongs to a repo, the fresh plan is persisted for next time.
+    stored = db.get_plan(job["repo_id"]) if job.get("repo_id") else None
+    if stored:
+        _write_plan(workdir, stored["plan_json"], stored.get("notes_md", ""))
+    else:
+        plan = run("plan")
+        if plan.returncode != 0:
+            db.update_job(jid, status="failed", error=f"plan failed: {plan.stderr[-500:]}",
+                          finished=time.time())
+            return
+        if job.get("repo_id"):
+            _persist_plan(workdir, job["repo_id"], job.get("commit_sha"))
+
     result = run("run")  # exit 0 = all pass, 1 = some tests failed — both are a completed job
     cost, run_dir = _collect(workdir)
     ok = result.returncode in (0, 1)

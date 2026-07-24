@@ -60,3 +60,40 @@ def test_reset_stale_jobs():
     db.update_job(jid, status="running")
     db.reset_stale_jobs()
     assert db.get_job(jid)["status"] == "failed"
+
+
+def test_repo_crud_and_defaults():
+    tid, _ = _tenant()
+    rid = db.create_repo(tid, "owner/site", "https://staging.example.com")
+    r = db.get_repo(rid)
+    assert r["full_name"] == "owner/site" and r["branches"] == "all"
+    assert r["enabled_areas"] == "" and r["execution"] == "hosted" and r["qa_on_commit"] == 0
+    db.update_repo(rid, branches="main,develop", enabled_areas="auth", qa_on_commit=1)
+    r = db.get_repo(rid)
+    assert r["branches"] == "main,develop" and r["enabled_areas"] == "auth" and r["qa_on_commit"] == 1
+
+
+def test_repo_is_tenant_scoped():
+    a, _ = _tenant("a")
+    b, _ = _tenant("b")
+    rid = db.create_repo(a, "owner/site", "https://x.example.com")
+    assert db.get_repo(rid, tenant_id=a) is not None
+    assert db.get_repo(rid, tenant_id=b) is None
+    assert [x["id"] for x in db.list_repos(a)] == [rid] and db.list_repos(b) == []
+
+
+def test_plan_upsert_keeps_one_per_repo():
+    tid, _ = _tenant()
+    rid = db.create_repo(tid, "owner/site", "https://x.example.com")
+    db.save_plan(rid, '[{"id":"a"}]', notes_md="rate limit 5/s", commit_sha="abc")
+    db.save_plan(rid, '[{"id":"a"},{"id":"b"}]', commit_sha="def")  # re-plan overwrites
+    p = db.get_plan(rid)
+    assert p["plan_json"] == '[{"id":"a"},{"id":"b"}]' and p["commit_sha"] == "def"
+
+
+def test_job_carries_repo_id_and_commit():
+    tid, _ = _tenant()
+    rid = db.create_repo(tid, "owner/site", "https://x.example.com")
+    jid = db.create_job(tid, "owner/site", "https://x.example.com", repo_id=rid, commit_sha="deadbeef")
+    job = db.get_job(jid)
+    assert job["repo_id"] == rid and job["commit_sha"] == "deadbeef"

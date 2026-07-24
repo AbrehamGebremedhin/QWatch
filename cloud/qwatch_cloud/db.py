@@ -13,9 +13,20 @@ create table if not exists tenants(
   github_token_enc text, tier text default 'free', created real);
 create table if not exists jobs(
   id text primary key, tenant_id text, repo text, url text,
+  repo_id text, commit_sha text, log text,
   status text, cost real default 0, error text, run_dir text,
   created real, finished real);
+create table if not exists repos(
+  id text primary key, tenant_id text, provider text default 'github',
+  full_name text, target_url text, branches text default 'all',
+  qa_on_commit integer default 0, enabled_areas text default '',
+  execution text default 'hosted', runner_id text, created real);
+create table if not exists plans(
+  repo_id text primary key, plan_json text, notes_md text default '',
+  commit_sha text, generated real);
 """
+# branches: 'all' or comma-separated names. enabled_areas: '' (all) or comma-separated.
+# ponytail: comma-split, not JSON — area/branch names have no commas; upgrade if that changes.
 
 
 def connect():
@@ -50,11 +61,12 @@ def get_tenant(tenant_id):
     return dict(r) if r else None
 
 
-def create_job(tenant_id, repo, url):
+def create_job(tenant_id, repo, url, repo_id=None, commit_sha=None):
     jid = uuid.uuid4().hex
     with connect() as c:
-        c.execute("insert into jobs(id,tenant_id,repo,url,status,created) values(?,?,?,?,?,?)",
-                  (jid, tenant_id, repo, url, "queued", time.time()))
+        c.execute("insert into jobs(id,tenant_id,repo,url,repo_id,commit_sha,status,created) "
+                  "values(?,?,?,?,?,?,?,?)",
+                  (jid, tenant_id, repo, url, repo_id, commit_sha, "queued", time.time()))
     return jid
 
 
@@ -89,3 +101,57 @@ def reset_stale_jobs():
     with connect() as c:
         c.execute("update jobs set status='failed', error='interrupted by restart' "
                   "where status in ('queued','running')")
+
+
+# -- repos (a connected repo + its per-repo QA config) ------------------------
+
+def create_repo(tenant_id, full_name, target_url, provider="github", branches="all",
+                enabled_areas="", execution="hosted", runner_id=None, qa_on_commit=0):
+    rid = uuid.uuid4().hex
+    with connect() as c:
+        c.execute("insert into repos(id,tenant_id,provider,full_name,target_url,branches,"
+                  "qa_on_commit,enabled_areas,execution,runner_id,created) "
+                  "values(?,?,?,?,?,?,?,?,?,?,?)",
+                  (rid, tenant_id, provider, full_name, target_url, branches,
+                   qa_on_commit, enabled_areas, execution, runner_id, time.time()))
+    return rid
+
+
+def get_repo(repo_id, tenant_id=None):
+    """Fetch a repo; pass tenant_id to scope it so a tenant can't read another's repo."""
+    q, args = "select * from repos where id=?", [repo_id]
+    if tenant_id:
+        q += " and tenant_id=?"
+        args.append(tenant_id)
+    with connect() as c:
+        r = c.execute(q, args).fetchone()
+    return dict(r) if r else None
+
+
+def list_repos(tenant_id):
+    with connect() as c:
+        return [dict(r) for r in
+                c.execute("select * from repos where tenant_id=? order by created", (tenant_id,))]
+
+
+def update_repo(repo_id, **fields):
+    assignments = ",".join(f"{k}=?" for k in fields)
+    with connect() as c:
+        c.execute(f"update repos set {assignments} where id=?", (*fields.values(), repo_id))
+
+
+# -- plans (one persisted plan per repo; reused across runs, re-generated on demand) ----
+
+def save_plan(repo_id, plan_json, notes_md="", commit_sha=None):
+    with connect() as c:
+        c.execute("insert into plans(repo_id,plan_json,notes_md,commit_sha,generated) "
+                  "values(?,?,?,?,?) on conflict(repo_id) do update set "
+                  "plan_json=excluded.plan_json, notes_md=excluded.notes_md, "
+                  "commit_sha=excluded.commit_sha, generated=excluded.generated",
+                  (repo_id, plan_json, notes_md, commit_sha, time.time()))
+
+
+def get_plan(repo_id):
+    with connect() as c:
+        r = c.execute("select * from plans where repo_id=?", (repo_id,)).fetchone()
+    return dict(r) if r else None
