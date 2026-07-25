@@ -2,8 +2,11 @@
 and configure repos, view their plan, enqueue runs, poll status, serve reports.
 Tenant provisioning is either the GitHub App install (self-serve) or the operator CLI."""
 
+import io
 import json
 import secrets as _secrets
+import time
+import zipfile
 from contextlib import asynccontextmanager
 from pathlib import Path
 
@@ -212,6 +215,71 @@ async def github_webhook(request: Request, x_github_event: str = Header(None),
             continue  # a webhook can't surface a 429 — skip silently, quota still holds
         queued.append(dispatch_run(tenant, repo, commit_sha))
     return {"ok": True, "queued": queued}
+
+
+# -- local runner agent (execution: local) ------------------------------------
+
+@app.post("/agent/tokens")
+def mint_agent_token(tenant=Depends(auth)):
+    """Mint (rotate) the account's API key so a local runner can authenticate. Session-authed
+    from the dashboard; shown once."""
+    key = security.new_api_key()
+    db.set_api_key_hash(tenant["id"], security.hash_key(key))
+    return {"token": key}
+
+
+@app.get("/agent/jobs")
+def agent_jobs(tenant=Depends(auth)):
+    """A runner claims its account's queued local jobs. Each carries the engine config (tier
+    caps + area allowlist + pinned ref) and the stored plan, if any — the agent fills in the
+    local repo path and runs the engine against localhost."""
+    out = []
+    for job in db.claim_local_jobs(tenant["id"]):
+        repo = db.get_repo(job["repo_id"])
+        cfg = tiers.engine_config(tenant.get("tier", tiers.DEFAULT_TIER),
+                                  {"repo": "", "url": repo["target_url"]},
+                                  areas=repo["enabled_areas"], ref=job.get("commit_sha") or "")
+        plan = db.get_plan(repo["id"])
+        out.append({"id": job["id"], "full_name": repo["full_name"], "url": repo["target_url"],
+                    "commit_sha": job["commit_sha"], "config": cfg,
+                    "plan": plan["plan_json"] if plan else None,
+                    "notes": plan["notes_md"] if plan else ""})
+    return {"jobs": out}
+
+
+def _safe_extract(fileobj, dest):
+    """Extract an agent-uploaded zip, refusing any entry that escapes dest (zip-slip guard)."""
+    dest = dest.resolve()
+    with zipfile.ZipFile(fileobj) as z:
+        for name in z.namelist():
+            if not (dest / name).resolve().is_relative_to(dest):
+                raise HTTPException(400, "unsafe archive path")
+        z.extractall(dest)
+
+
+@app.post("/agent/jobs/{jid}/result")
+async def agent_result(jid: str, request: Request, error: str = "", tenant=Depends(auth)):
+    """A runner reports a finished local job: raw zip of its .qwatch dir as the body (engine
+    stdout rides inside as .qwatch/agent.log), or ?error=... on failure."""
+    job = db.get_job(jid, tenant["id"])  # tenant-scoped
+    if not job:
+        raise HTTPException(404, "job not found")
+    if error:
+        db.update_job(jid, status="failed", error=error[:500], finished=time.time())
+        return {"ok": True}
+    dest = config.storage_root() / tenant["id"] / jid
+    dest.mkdir(parents=True, exist_ok=True)
+    body = await request.body()
+    if body:
+        _safe_extract(io.BytesIO(body), dest)
+    logf = dest / ".qwatch" / "agent.log"
+    cost, run_dir = worker._collect(dest)
+    if job["repo_id"] and not db.get_plan(job["repo_id"]):
+        worker._persist_plan(dest, job["repo_id"], job.get("commit_sha"))  # plan-once for local too
+    db.update_job(jid, status="done", cost=cost, run_dir=str(run_dir) if run_dir else None,
+                  log=logf.read_text(encoding="utf-8", errors="replace") if logf.exists() else None,
+                  finished=time.time())
+    return {"ok": True, "cost": cost}
 
 
 # -- ad-hoc runs (unchanged) + status + dashboard list ------------------------

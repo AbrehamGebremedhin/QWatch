@@ -3,7 +3,9 @@ these test the HTTP layer, not real browser runs."""
 
 import hashlib
 import hmac
+import io
 import json
+import zipfile
 
 import pytest
 from fastapi.testclient import TestClient
@@ -246,4 +248,78 @@ def test_github_login_flow_creates_account_and_session(client, monkeypatch):
 def test_github_callback_rejects_bad_state(client):
     r = client.get("/auth/github/callback?code=abc&installation_id=42&state=forged",
                    follow_redirects=False)
+    assert r.status_code == 400
+
+
+# -- 6.F: local runner agent --------------------------------------------------
+
+def _zip_with(files):
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w") as z:
+        for name, content in files.items():
+            z.writestr(name, content)
+    return buf.getvalue()
+
+
+def test_mint_agent_token_authenticates(client, tenant):
+    _, _, headers = tenant
+    tok = client.post("/agent/tokens", headers=headers).json()["token"]
+    assert tok.startswith("qw_")
+    assert client.get("/repos", headers={"Authorization": f"Bearer {tok}"}).status_code == 200
+
+
+def test_agent_claims_only_local_queued_jobs(client, tenant):
+    tid, _, headers = tenant
+    rid = db.create_repo(tid, "o/local", "http://localhost:3000", execution="local", enabled_areas="auth")
+    db.save_plan(rid, '[{"id":"a","area":"auth"}]')
+    jid = db.create_job(tid, "o/local", "http://localhost:3000", repo_id=rid, commit_sha="abc")
+    rid2 = db.create_repo(tid, "o/hosted", "https://x.example.com", execution="hosted")
+    db.create_job(tid, "o/hosted", "https://x.example.com", repo_id=rid2)  # must not be claimed
+
+    jobs = client.get("/agent/jobs", headers=headers).json()["jobs"]
+    assert [j["id"] for j in jobs] == [jid]
+    j = jobs[0]
+    assert j["url"] == "http://localhost:3000" and j["commit_sha"] == "abc"
+    assert j["config"]["plan"]["areas"] == ["auth"] and j["config"]["target"]["ref"] == "abc"
+    assert j["plan"] == '[{"id":"a","area":"auth"}]'
+    assert db.get_job(jid)["status"] == "running"  # claimed atomically
+
+
+def test_agent_result_extracts_completes_and_persists_plan(client, tenant):
+    tid, _, headers = tenant
+    rid = db.create_repo(tid, "o/local", "http://localhost:3000", execution="local")
+    jid = db.create_job(tid, "o/local", "http://localhost:3000", repo_id=rid)
+    db.update_job(jid, status="running")
+    zbytes = _zip_with({
+        ".qwatch/testplan.json": '[{"id":"a","area":"auth"}]',
+        ".qwatch/runs/20260101-000000/results.json": '{"results":[{"cost":0.05}]}',
+        ".qwatch/runs/20260101-000000/report.html": "<html>ok</html>",
+        ".qwatch/agent.log": "[1/1] a: PASS",
+    })
+    r = client.post(f"/agent/jobs/{jid}/result", content=zbytes,
+                    headers={**headers, "Content-Type": "application/zip"})
+    assert r.status_code == 200 and r.json()["cost"] == 0.05
+    job = db.get_job(jid)
+    assert job["status"] == "done" and job["cost"] == 0.05 and job["log"] == "[1/1] a: PASS"
+    assert client.get(f"/runs/{jid}/report", headers=headers).status_code == 200  # report servable
+    assert db.get_plan(rid) is not None  # plan-once: the generated plan was persisted
+
+
+def test_agent_result_error_marks_failed(client, tenant):
+    tid, _, headers = tenant
+    rid = db.create_repo(tid, "o/local", "http://localhost:3000", execution="local")
+    jid = db.create_job(tid, "o/local", "http://localhost:3000", repo_id=rid)
+    db.update_job(jid, status="running")
+    r = client.post(f"/agent/jobs/{jid}/result?error=plan%20failed", content=b"", headers=headers)
+    assert r.status_code == 200 and db.get_job(jid)["status"] == "failed"
+    assert "plan failed" in db.get_job(jid)["error"]
+
+
+def test_agent_result_blocks_zip_slip(client, tenant):
+    tid, _, headers = tenant
+    rid = db.create_repo(tid, "o/local", "http://localhost:3000", execution="local")
+    jid = db.create_job(tid, "o/local", "http://localhost:3000", repo_id=rid)
+    db.update_job(jid, status="running")
+    r = client.post(f"/agent/jobs/{jid}/result", content=_zip_with({"../evil.txt": "pwned"}),
+                    headers={**headers, "Content-Type": "application/zip"})
     assert r.status_code == 400

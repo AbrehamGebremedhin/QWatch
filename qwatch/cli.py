@@ -35,7 +35,28 @@ def main():
     exp = sub.add_parser("explore", help="Scriptless exploratory testing — hunt for anomalies, no plan needed")
     exp.add_argument("--area", help="Concentrate exploration on this area")
 
+    ag = sub.add_parser("agent", help="Run as a local runner: execute this account's local-project "
+                                      "jobs from the cloud against localhost")
+    ag.add_argument("--server", required=True, help="Cloud base URL, e.g. https://app.example.com")
+    ag.add_argument("--token", default=os.environ.get("QWATCH_AGENT_TOKEN", ""),
+                    help="Account API token (or set QWATCH_AGENT_TOKEN)")
+    ag.add_argument("--path", default=".", help="Local repo dir used for jobs whose repo isn't mapped")
+    ag.add_argument("--map", action="append", default=[], metavar="full_name=path",
+                    help="Map a connected repo to a local directory; repeatable")
+    ag.add_argument("--once", action="store_true", help="Process the current queue once, then exit")
+    ag.add_argument("--poll", type=int, default=10, help="Seconds between polls")
+
     args = ap.parse_args()
+
+    if args.cmd == "agent":
+        if not args.token:
+            sys.exit("agent needs --token (or the QWATCH_AGENT_TOKEN env var)")
+        from . import agent
+        mapping = dict(m.split("=", 1) for m in args.map)
+        agent.run(args.server.rstrip("/"), args.token, args.path, mapping,
+                  once=args.once, poll=args.poll)
+        return
+
     cfg = config.load(args.config)
 
     def plan_cost(usage):

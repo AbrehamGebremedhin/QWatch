@@ -97,3 +97,15 @@ def test_job_carries_repo_id_and_commit():
     jid = db.create_job(tid, "owner/site", "https://x.example.com", repo_id=rid, commit_sha="deadbeef")
     job = db.get_job(jid)
     assert job["repo_id"] == rid and job["commit_sha"] == "deadbeef"
+
+
+def test_claim_local_jobs_takes_only_local_queued():
+    tid, _ = _tenant()
+    local = db.create_repo(tid, "o/local", "http://localhost:3000", execution="local")
+    hosted = db.create_repo(tid, "o/hosted", "https://x.example.com", execution="hosted")
+    want = db.create_job(tid, "o/local", "http://localhost:3000", repo_id=local)
+    db.create_job(tid, "o/hosted", "https://x.example.com", repo_id=hosted)  # hosted: not claimed
+    claimed = db.claim_local_jobs(tid)
+    assert [j["id"] for j in claimed] == [want]
+    assert db.get_job(want)["status"] == "running"          # flipped on claim
+    assert db.claim_local_jobs(tid) == []                    # nothing left to claim
