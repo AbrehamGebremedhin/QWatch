@@ -23,9 +23,11 @@ def test_resolve_path_prefers_map_then_default():
     assert agent._resolve_path("o/other", {"o/site": "/code/site"}, "/default") == "/default"
 
 
-def _fake_run(calls):
-    def run(workdir, *args):
+def _fake_run(calls, seen_env=None):
+    def run(workdir, *args, env=None):
         calls.append(args[0])
+        if seen_env is not None:
+            seen_env.update(env or {})
         q = workdir / ".qwatch"
         if args[0] == "plan":
             (q / "testplan.json").write_text("[]", encoding="utf-8")
@@ -64,3 +66,14 @@ def test_process_job_reuses_stored_plan(monkeypatch):
 
     agent.process_job(job, "http://cloud", "tok", {}, "/code/site")
     assert calls == ["run"]  # stored plan reused — no plan call
+
+
+def test_process_job_passes_channel_secrets_into_env(monkeypatch):
+    seen_env = {}
+    monkeypatch.setattr(agent, "_run", _fake_run([], seen_env))
+    monkeypatch.setattr(agent, "_upload", lambda *a, **k: None)
+    job = {"id": "j3", "full_name": "o/site", "url": "http://localhost:3000",
+           "config": {"target": {}, "plan": {}}, "plan": "[]",
+           "env": {"TELEGRAM_BOT_TOKEN": "bot-secret"}}
+    agent.process_job(job, "http://cloud", "tok", {}, "/code/site")
+    assert seen_env["TELEGRAM_BOT_TOKEN"] == "bot-secret"  # cloud-supplied secret reaches the run

@@ -14,6 +14,7 @@ from fastapi import Cookie, Depends, FastAPI, Header, HTTPException, Request
 from fastapi.responses import FileResponse, RedirectResponse
 from pydantic import BaseModel
 
+from . import channels as channels_mod
 from . import config, db, github, security, tiers, worker
 
 SESSION_TTL = 30 * 86400  # dashboard session lifetime (seconds)
@@ -233,15 +234,19 @@ def agent_jobs(tenant=Depends(auth)):
     """A runner claims its account's queued local jobs. Each carries the engine config (tier
     caps + area allowlist + pinned ref) and the stored plan, if any — the agent fills in the
     local repo path and runs the engine against localhost."""
+    tier = tenant.get("tier", tiers.DEFAULT_TIER)
+    names, notify_sections, chan_env = channels_mod.resolve(tenant["id"], tier)
     out = []
     for job in db.claim_local_jobs(tenant["id"]):
         repo = db.get_repo(job["repo_id"])
-        cfg = tiers.engine_config(tenant.get("tier", tiers.DEFAULT_TIER),
-                                  {"repo": "", "url": repo["target_url"]},
-                                  areas=repo["enabled_areas"], ref=job.get("commit_sha") or "")
+        cfg = tiers.engine_config(tier, {"repo": "", "url": repo["target_url"]},
+                                  areas=repo["enabled_areas"], ref=job.get("commit_sha") or "",
+                                  channels=names, notify_sections=notify_sections)
         plan = db.get_plan(repo["id"])
+        # env carries the account's OWN channel secrets to the account's OWN runner (over its
+        # authenticated connection) so local runs notify too — never any other account's data.
         out.append({"id": job["id"], "full_name": repo["full_name"], "url": repo["target_url"],
-                    "commit_sha": job["commit_sha"], "config": cfg,
+                    "commit_sha": job["commit_sha"], "config": cfg, "env": chan_env,
                     "plan": plan["plan_json"] if plan else None,
                     "notes": plan["notes_md"] if plan else ""})
     return {"jobs": out}
@@ -280,6 +285,41 @@ async def agent_result(jid: str, request: Request, error: str = "", tenant=Depen
                   log=logf.read_text(encoding="utf-8", errors="replace") if logf.exists() else None,
                   finished=time.time())
     return {"ok": True, "cost": cost}
+
+
+# -- notification channels (6.E) ----------------------------------------------
+
+class ChannelCreate(BaseModel):
+    kind: str          # telegram | slack | discord | email
+    config: dict = {}  # non-secret config (chat_id; smtp host/port/from/to)
+    secret: str = ""   # bot token / webhook url / smtp password — stored encrypted
+
+
+@app.get("/channels")
+def list_channels(tenant=Depends(auth)):
+    """Configured channels — secrets are never returned, only kind + non-secret config."""
+    return {"channels": [{"id": c["id"], "kind": c["kind"],
+                          "config": json.loads(c["config_json"] or "{}")}
+                         for c in db.list_channels(tenant["id"])]}
+
+
+@app.post("/channels")
+def add_channel(req: ChannelCreate, tenant=Depends(auth)):
+    if req.kind not in channels_mod.KINDS:
+        raise HTTPException(400, f"unknown channel kind '{req.kind}'")
+    if req.kind not in tiers.get(tenant.get("tier")).get("channels", []):
+        raise HTTPException(403, f"the '{tenant['tier']}' plan does not include {req.kind} — upgrade")
+    enc = security.encrypt(req.secret) if req.secret else None
+    cid = db.create_channel(tenant["id"], req.kind, json.dumps(req.config), enc)
+    return {"id": cid, "kind": req.kind}
+
+
+@app.delete("/channels/{cid}")
+def remove_channel(cid: str, tenant=Depends(auth)):
+    if not db.get_channel(cid, tenant["id"]):
+        raise HTTPException(404, "channel not found")
+    db.delete_channel(cid, tenant["id"])
+    return {"ok": True}
 
 
 # -- ad-hoc runs (unchanged) + status + dashboard list ------------------------

@@ -7,6 +7,7 @@ HTTP is stdlib urllib to stay dependency-free; the .qwatch dir is uploaded as a 
 
 import io
 import json
+import os
 import shutil
 import subprocess
 import tempfile
@@ -68,8 +69,8 @@ def _zip_dir(qdir):
     return buf.getvalue()
 
 
-def _run(workdir, *args):
-    return subprocess.run(["qwatch", *args], cwd=workdir, capture_output=True, text=True)
+def _run(workdir, *args, env=None):
+    return subprocess.run(["qwatch", *args], cwd=workdir, capture_output=True, text=True, env=env)
 
 
 def process_job(job, server, token, mapping, default_path):
@@ -83,17 +84,18 @@ def process_job(job, server, token, mapping, default_path):
         (workdir / "qwatch.toml").write_text(_to_toml(cfg), encoding="utf-8")
         qdir = workdir / ".qwatch"
         qdir.mkdir()
+        env = {**os.environ, **job.get("env", {})}  # channel secrets from the cloud, if any
 
         if job.get("plan"):  # reuse the stored plan — no plan LLM call
             (qdir / "testplan.json").write_text(job["plan"], encoding="utf-8")
             if job.get("notes"):
                 (qdir / "appnotes.md").write_text(job["notes"], encoding="utf-8")
         else:
-            p = _run(workdir, "plan")
+            p = _run(workdir, "plan", env=env)
             if p.returncode != 0:
                 _upload(server, token, job["id"], None, error=f"plan failed: {p.stderr[-300:]}")
                 return
-        r = _run(workdir, "run")  # exit 0 = all pass, 1 = some fail — both completed
+        r = _run(workdir, "run", env=env)  # exit 0 = all pass, 1 = some fail — both completed
         (qdir / "agent.log").write_text((r.stdout or "")[-8000:], encoding="utf-8")
         if r.returncode not in (0, 1):
             _upload(server, token, job["id"], None, error=f"run errored: {r.stderr[-300:]}")

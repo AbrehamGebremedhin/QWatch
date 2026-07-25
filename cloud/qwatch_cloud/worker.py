@@ -16,7 +16,7 @@ from pathlib import Path
 
 LOG_TAIL = 20000  # keep the last N chars of streamed engine output in jobs.log
 
-from . import config, db, github, security, tiers
+from . import channels, config, db, github, security, tiers
 
 _q = queue.Queue()
 
@@ -62,8 +62,9 @@ def _to_toml(cfg):
     return "\n".join(out)
 
 
-def _write_config(workdir, job, tier, areas="", ref=""):
-    cfg = tiers.engine_config(tier, job, areas=areas, ref=ref)
+def _write_config(workdir, job, tier, areas="", ref="", channel_names=None, notify_sections=None):
+    cfg = tiers.engine_config(tier, job, areas=areas, ref=ref,
+                              channels=channel_names, notify_sections=notify_sections)
     (workdir / "qwatch.toml").write_text(_to_toml(cfg), encoding="utf-8")
 
 
@@ -87,10 +88,10 @@ def _persist_plan(workdir, repo_id, commit_sha=None):
                  notes.read_text(encoding="utf-8") if notes.exists() else "", commit_sha)
 
 
-def _subprocess_env(tenant):
-    """Build the child env. Platform LLM key and the tenant's decrypted GitHub token go in here
-    and NOWHERE else — never logged, never returned in an API response. Token custody is a paid
-    entitlement: tiers without it never get the token decrypted into a process."""
+def _subprocess_env(tenant, extra=None):
+    """Build the child env. Platform LLM key, the tenant's GitHub token, and channel secrets go
+    in here and NOWHERE else — never logged, never returned in an API response. Token custody is
+    a paid entitlement: tiers without it never get the token decrypted into a process."""
     env = os.environ.copy()
     env["DEEPSEEK_API_KEY"] = config.llm_key()  # engine's default api_key_env
     has_custody = tiers.get(tenant.get("tier")).get("secrets")
@@ -101,6 +102,7 @@ def _subprocess_env(tenant):
             pass  # fall back to public access rather than failing the whole run
     elif has_custody and tenant.get("github_token_enc"):  # legacy operator-provisioned PAT
         env["GITHUB_TOKEN"] = security.decrypt(tenant["github_token_enc"])
+    env.update(extra or {})  # channel secrets (bot token, webhook urls, smtp password)
     return env
 
 
@@ -129,12 +131,15 @@ def execute_job(jid):
         return
     tenant = db.get_tenant(job["tenant_id"])
     repo = db.get_repo(job["repo_id"]) if job.get("repo_id") else None
+    tier = tenant.get("tier", tiers.DEFAULT_TIER)
+    names, notify_sections, chan_env = channels.resolve(job["tenant_id"], tier)
     workdir = config.storage_root() / job["tenant_id"] / jid
     workdir.mkdir(parents=True, exist_ok=True)
-    _write_config(workdir, job, tenant.get("tier", tiers.DEFAULT_TIER),
+    _write_config(workdir, job, tier,
                   areas=repo["enabled_areas"] if repo else "",
-                  ref=job.get("commit_sha") or "")
-    env = _subprocess_env(tenant)
+                  ref=job.get("commit_sha") or "",
+                  channel_names=names, notify_sections=notify_sections)
+    env = _subprocess_env(tenant, extra=chan_env)
     db.update_job(jid, status="running")
 
     run = lambda *a: subprocess.run(["qwatch", *a], cwd=workdir, env=env,

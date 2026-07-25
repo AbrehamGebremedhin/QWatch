@@ -1,11 +1,12 @@
 """execute_job's plan-reuse + live-log logic, with the engine subprocess faked (no real run).
 The plan step goes through subprocess.run; the run step streams via subprocess.Popen."""
 
+import json
 import tomllib
 from pathlib import Path
 from types import SimpleNamespace as NS
 
-from qwatch_cloud import db, worker
+from qwatch_cloud import db, security, worker
 
 
 def _fake_plan(calls):
@@ -89,3 +90,28 @@ def test_run_output_streams_to_job_log(monkeypatch):
 
     log = db.get_job(jid)["log"]
     assert "[1/2] a: PASS" in log and "[2/2] b: FAIL" in log  # live progress captured
+
+
+def test_configured_channels_flow_into_config_and_env(monkeypatch):
+    tid = db.create_tenant("acme", "h", tier="pro")
+    rid = db.create_repo(tid, "o/site", "https://x.example.com")
+    db.create_channel(tid, "telegram", json.dumps({"chat_id": "555"}), security.encrypt("bot-secret"))
+    jid = db.create_job(tid, "o/site", "https://x.example.com", repo_id=rid)
+
+    monkeypatch.setattr(worker.subprocess, "run", _fake_plan([]))  # plan step
+    captured = {}
+
+    def fake_stream(jid_, args, workdir, env, timeout):
+        captured["env"] = env
+        rd = Path(workdir) / ".qwatch" / "runs" / "20260101-000000"
+        rd.mkdir(parents=True, exist_ok=True)
+        (rd / "results.json").write_text('{"results":[]}', encoding="utf-8")
+        return 0, "ok"
+
+    monkeypatch.setattr(worker, "_run_streaming", fake_stream)
+    worker.execute_job(jid)
+
+    cfg = tomllib.loads((worker.config.storage_root() / tid / jid / "qwatch.toml").read_text(encoding="utf-8"))
+    assert "telegram" in cfg["report"]["channels"]           # channel enabled for the run
+    assert cfg["notify"]["telegram"]["chat_id"] == "555"     # non-secret config in the toml
+    assert captured["env"]["TELEGRAM_BOT_TOKEN"] == "bot-secret"  # secret only in the env

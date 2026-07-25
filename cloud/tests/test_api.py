@@ -84,6 +84,30 @@ def test_monthly_quota_blocks_over_limit(client, monkeypatch):
     assert blocked.status_code == 429 and "monthly run limit" in blocked.json()["detail"]
 
 
+# -- 6.E: notification channels -----------------------------------------------
+
+def test_channel_add_list_delete_and_secret_hidden(client):
+    key = security.new_api_key()
+    db.create_tenant("pro-co", security.hash_key(key), tier="pro")
+    h = {"Authorization": f"Bearer {key}"}
+    r = client.post("/channels", json={"kind": "slack", "config": {}, "secret": "https://hooks/x"}, headers=h)
+    assert r.status_code == 200
+    cid = r.json()["id"]
+    listed = client.get("/channels", headers=h).json()["channels"]
+    assert listed[0]["kind"] == "slack" and "secret" not in listed[0]  # secret never returned
+    assert client.delete(f"/channels/{cid}", headers=h).status_code == 200
+    assert client.get("/channels", headers=h).json()["channels"] == []
+
+
+def test_channel_tier_gate_and_unknown_kind(client, tenant):
+    _, _, headers = tenant  # tenant fixture is free tier
+    assert client.post("/channels", json={"kind": "telegram", "secret": "t"}, headers=headers).status_code == 403
+    key = security.new_api_key()
+    db.create_tenant("maxco", security.hash_key(key), tier="max")
+    hm = {"Authorization": f"Bearer {key}"}
+    assert client.post("/channels", json={"kind": "carrier-pigeon", "secret": "x"}, headers=hm).status_code == 400
+
+
 def test_run_log_is_served_and_scoped(client, tenant):
     tid, _, headers = tenant
     jid = db.create_job(tid, "r", "https://x.example.com")

@@ -25,6 +25,9 @@ create table if not exists repos(
 create table if not exists plans(
   repo_id text primary key, plan_json text, notes_md text default '',
   commit_sha text, generated real);
+create table if not exists channels(
+  id text primary key, account_id text, kind text,
+  config_json text default '{}', secret_enc text, created real);
 """
 # branches: 'all' or comma-separated names. enabled_areas: '' (all) or comma-separated.
 # ponytail: comma-split, not JSON — area/branch names have no commas; upgrade if that changes.
@@ -214,3 +217,35 @@ def get_plan(repo_id):
     with connect() as c:
         r = c.execute("select * from plans where repo_id=?", (repo_id,)).fetchone()
     return dict(r) if r else None
+
+
+# -- notification channels (per account) --------------------------------------
+
+def create_channel(account_id, kind, config_json="{}", secret_enc=None):
+    cid = uuid.uuid4().hex
+    with connect() as c:
+        c.execute("insert into channels(id,account_id,kind,config_json,secret_enc,created) "
+                  "values(?,?,?,?,?,?)",
+                  (cid, account_id, kind, config_json, secret_enc, time.time()))
+    return cid
+
+
+def list_channels(account_id):
+    with connect() as c:
+        return [dict(r) for r in
+                c.execute("select * from channels where account_id=? order by created", (account_id,))]
+
+
+def get_channel(cid, account_id=None):
+    q, args = "select * from channels where id=?", [cid]
+    if account_id:
+        q += " and account_id=?"
+        args.append(account_id)
+    with connect() as c:
+        r = c.execute(q, args).fetchone()
+    return dict(r) if r else None
+
+
+def delete_channel(cid, account_id):
+    with connect() as c:
+        c.execute("delete from channels where id=? and account_id=?", (cid, account_id))

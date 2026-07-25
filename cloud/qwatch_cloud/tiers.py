@@ -56,11 +56,14 @@ def get(tier):
     return TIERS.get(tier, TIERS[DEFAULT_TIER])
 
 
-def engine_config(tier, job, areas="", ref=""):
+def engine_config(tier, job, areas="", ref="", channels=None, notify_sections=None):
     """The qwatch.toml a run inherits from its tenant's tier, as a plain dict for the worker
     to serialize. Feature/depth gating all flows through these values — no per-feature branches.
-    areas (comma-separated) and ref come from the job's repo config: per-repo area toggles and
-    the commit a commit-triggered run pins."""
+    areas/ref come from the job's repo config (area toggles, pinned commit); channels/
+    notify_sections come from the account's configured notification channels.
+
+    report.channels is markdown+html (which need no secrets) plus whatever channels the account
+    actually configured — the tier's `channels` is the ALLOWED set (gating), not an auto-enable."""
     t = get(tier)
     plan = dict(t["plan"])
     if areas:
@@ -68,12 +71,15 @@ def engine_config(tier, job, areas="", ref=""):
     target = {"repo": job["repo"], "url": job["url"]}
     if ref:
         target["ref"] = ref
-    return {
+    cfg = {
         "target": target,
         "llm": {"max_steps": t["max_steps"]},
         "browser": {"headless": True, "a11y": t["a11y"]},
         "run": {"workers": t["workers"], "retries": t["retries"], "cost_cap": t["cost_cap"]},
         "plan": plan,
         "matrix": t["matrix"],
-        "report": {"channels": t["channels"], "signoff": t["signoff"]},
+        "report": {"channels": ["markdown", "html"] + list(channels or []), "signoff": t["signoff"]},
     }
+    if notify_sections:
+        cfg.update(notify_sections)  # {'notify.telegram': {...}} -> [notify.telegram] on serialize
+    return cfg
