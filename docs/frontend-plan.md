@@ -79,8 +79,14 @@ designed together (`dark-mode-pairing`), never a naive inversion.
 --signal-deep:  #1490AD   /* signal pressed / on light                                 */
 
 /* Status — verdict + evidence ONLY, always paired with an icon or label */
---pass:  #4ADE80   --fail:  #FB7185   --flaky: #FBBF24   --skip: #64748B
+--pass:  #4ADE80   --fail:  #FB7185   --flaky: #FBBF24   --skip: #7C7F98
 ```
+
+`--skip` is a dim slate‑violet, pulled off the teal‑grey `--bone-dim` on purpose: cost‑cap skips are
+routine on the free tier (§9.5), so "skipped" is a frequent verdict, not an edge case — it must not
+read as disabled body text. It also carries a distinct **treatment**: skipped is the only verdict with
+a *hollow, dashed* chip and a `–` glyph (never a fill), so it reads as "not run" without leaning on
+color.
 
 ```
 /* Light — "daylight bench" (theme pair) */
@@ -123,6 +129,12 @@ measure 65–75ch in reports. Eyebrows/labels: **display**, 12px, `tracking‑[0
 Display headings: `tracking‑[-0.02em]`, weight 500–600, sparingly. `font-display: swap` +
 metric‑adjusted fallbacks to avoid CLS.
 
+**Font budget** (a decision, not a default): three families is a lot before a row renders. Cap it at
+**~5 weight files** — JetBrains Mono 400/500, Space Grotesk 500/600, IBM Plex Sans 400 (add 500 only
+if measurably needed) — subset to `latin` with `unicode-range`, `next/font` self‑hosting (no
+render‑blocking Google fetch), preload the two above‑the‑fold faces only. On an all‑day dashboard the
+weight is forgivable, but it's chosen, not inherited.
+
 > **Settle this empirically, not by taste.** Build §5.3's runs table first, with real repo names
 > and 7‑char commit SHAs, at 1024px. If mono column *headers* (now display) and mono *data* fit
 > without truncation or horizontal scroll, the boundary holds; if the data itself is tight, that's
@@ -140,7 +152,8 @@ template. Overrides that make it QWatch:
 - **Density:** compact — dev-tool row heights (36–40px), 4/8px spacing rhythm, generous but not airy.
 - **Rules over cards:** dashboards use hairline‑ruled rows and a strict 12‑col grid (Swiss/instrument),
   not a sea of rounded cards. Cards appear only for genuinely modular content (evidence, plan areas).
-- **Mono labels + tabular nums** globally on data. SVG icons only (Lucide), 1.5px stroke, one family.
+- **Tabular nums globally on data; mono per §2.2's authorship rule** (machine output only, not labels).
+  SVG icons only (Lucide), 1.5px stroke, one family.
 
 ### 2.4 Signature element — **the signal**
 
@@ -206,9 +219,9 @@ else is discrete cause→effect. No input is ever blocked by animation.
 
 Nav: a persistent left **console rail** (shadcn `sidebar`) on ≥1024px → collapses to a top bar +
 drawer on mobile (`adaptive-navigation`). Active location highlighted in `--signal`
-(`nav-state-active`). A **⌘K command palette** (shadcn `command`) for jump‑to‑repo/run and actions —
-fits the mono/instrument voice and rewards keyboard users. Every run/repo is deep‑linkable
-(`deep-linking`); back restores scroll + filters (`state-preservation`).
+(`nav-state-active`). Every run/repo is deep‑linkable (`deep-linking`); back restores scroll + filters
+(`state-preservation`). A **⌘K command palette** (jump‑to‑repo/run) is a later addition (§11.6), not
+foundational — it needs a data source the early phases don't have yet.
 
 ---
 
@@ -228,7 +241,9 @@ report contains (real bug report, repro, severity) → pricing (tiers) → CTA. 
 Errors speak plainly and offer the next step (`error-recovery`, `empty-nav-state`).
 
 ### 5.3 Dashboard `/app`  → `GET /repos`, `GET /runs`
-- **Repositories**: hairline‑ruled rows — repo name (mono), execution badge (hosted/local), watched
+- **Repositories**: hairline‑ruled rows — repo name (mono, *as a GitHub identifier* — this is §2.2's
+  boundary case and the widest column, so it's the string the §11.1 type test actually stresses),
+  execution badge (hosted/local), watched
   branch, `qa_on_commit` state (**armed** shows the signal), last verdict summary, **Run now**
   (`POST /repos/{id}/runs`). A running repo shows the live signal dot.
 - **Recent runs** table: run id · repo · commit · status chip · cost · duration, tabular mono, sortable
@@ -268,9 +283,12 @@ Three tabs (`Tabs`):
 ```
 Left **verdict stream** is the spine; selecting a test docks its **evidence** on the right (like a
 scope readout). Header carries status + **cost meter** (`Progress`). The engine's `report.html`
-(`GET /runs/{id}/report`) embeds in the evidence panel (framed) or opens full. **Live log** tails via
-`GET /runs/{id}/log` polling, announced with `aria-live="polite"`. Reduced‑motion: results appear
-without the stream animation; the signal is static.
+(`GET /runs/{id}/report`) is **untrusted HTML built from the user's app** (DOM snippets, console,
+network, titles) — so it is **never** embedded from the session origin. It's served from a **separate
+registrable domain via signed URL, no cookie** (§8.3), and framed with `sandbox` (without
+`allow-same-origin`) as defense in depth. **Live log** tails via `GET /runs/{id}/log?since=` polling
+(hosted runs; local runs get the whole log on completion — §8.2), announced with `aria-live="polite"`.
+Reduced‑motion: results appear without the stream animation; the signal is static.
 
 ### 5.7 Runners `/app/runners`  → `POST /agent/tokens`
 For **local** projects. Mint a token (`POST /agent/tokens`, shown once, copy‑to‑clipboard) and show
@@ -332,6 +350,10 @@ own infra bill), so the numbers are specced here, not left to build:
 - **Log rendering** is virtualized (`LogTail`), capped to the last N lines in view; the cursor drives
   append‑only growth so memory stays flat.
 - Auth = the backend's `qw_session` httpOnly cookie; all requests `credentials: "include"`.
+- **Route‑level guard:** Next middleware checks cookie *presence* on `/app/*` and redirects to login —
+  removes the "download the whole bundle, then 401" flash. Presence only (the cookie is httpOnly, so
+  validity is still confirmed server‑side on the first data call); it's a ~10‑line UX guard, not the
+  security boundary.
 - Optimistic UI on toggles (area / qa‑on‑commit) with rollback + toast on error.
 - Every mutation: disabled control + spinner while pending (`loading-buttons`), success/error toast
   with a recovery path (`error-recovery`).
@@ -342,45 +364,71 @@ own infra bill), so the numbers are specced here, not left to build:
 
 Some of these **block** the core loop — the "flag, don't build" framing in the first draft was wrong.
 
-**Blocking (the live dashboard doesn't work without them):**
+**Blocking — the live dashboard doesn't work without them:**
 
 1. **Aggregate running‑runs poll** — `GET /runs?status=running` (account‑scoped). Without it the
-   dashboard fan‑outs to one poll per running repo (§7a). Small: a `WHERE status='running'` variant of
+   dashboard fan‑outs to one poll per running repo (§7). Small: a `WHERE status='running'` variant of
    `list_jobs`.
-2. **Log cursor** — `GET /runs/{id}/log?since=<cursor>` returning *only new* lines + the next cursor.
-   **Caveat the first draft missed:** `jobs.log` is currently a **truncated tail** (`LOG_TAIL=20000`
-   chars in `worker.py`), so a byte offset is unstable once the log wraps. The honest fix is to key the
-   cursor to a **monotonic line index** (store an appended line count, or persist the full log to a file
-   and stream by offset) — i.e. this is a small backend change, not just a query param. Decide tail‑vs‑
-   full‑log storage here.
+2. **Full run log + line cursor** — `GET /runs/{id}/log?since=<line>` returning *only new* lines + the
+   next cursor. `jobs.log` is currently a **truncated tail** (`LOG_TAIL=20000` in `worker.py`), which
+   §7's visibility‑pause makes unsafe: background the tab 15 min and the cursor points at lines that
+   scrolled out of the tail → silent gap or duplicates. **Resolved (§12): persist the full log to a
+   file per run** (disk/object storage), cursor on byte/line offset; keep the DB column as the tail for
+   list views only. (Fallback if not: the endpoint returns `{stale_cursor, reset_from, gap:true}` and
+   `LogTail` renders a visible "— log gap —" rule — but full‑log‑to‑file is cheaper and kills the
+   ambiguity.) **Hosted vs local:** only *hosted* runs stream (the worker tails stdout); a *local*
+   run's log arrives whole on the agent's upload at completion, so incremental polling is hosted‑only.
 
-**Session / hosting (this is the §12 hosting decision, corrected):**
+**Blocking (security) — a direct consequence of the cookie‑domain decision (§8.4):**
 
-3. **`SameSite` was conflated with origin in the first draft.** `SameSite` is scoped to the
+3. **Isolate report content from the session origin.** `report.html` is generated from the *user's
+   app* — DOM snippets, console, network, titles — i.e. **untrusted HTML**. Served from `api.qwatch.dev`
+   under a `Domain=.qwatch.dev` cookie and embedded in the dashboard (§5.6), any script surviving into
+   it executes in an origin that **shares the auth cookie** → session theft / authed API calls. (This
+   is why GitHub serves user content from `githubusercontent.com`.) **Serve reports from a separate
+   registrable domain** (e.g. `qwatch-usercontent.dev`) via short‑lived **signed URLs, no cookie**.
+   Fallback: iframe `sandbox` **without** `allow-same-origin` + `Content-Security-Policy: sandbox;
+   default-src 'none'` response header + `Content-Disposition` for "open full" — but that's one
+   forgotten attribute from wrong, and the separate domain stays correct when someone later adds "open
+   in new tab." **Applies to the current backend too** — it already serves this HTML under the session
+   cookie. This is a domain registration + a serving change, not a config tweak.
+
+**Session / hosting (the §12 hosting decision, corrected):**
+
+4. **`SameSite` was conflated with origin in the first draft.** `SameSite` is scoped to the
    registrable domain (eTLD+1), *not* the origin. `app.qwatch.dev` → `api.qwatch.dev` is cross‑*origin*
    but **same‑site**, so a `SameSite=Lax` cookie is still sent. For a subdomain split you need:
    - cookie `Domain=.qwatch.dev; SameSite=Lax; Secure; HttpOnly`
    - CORS `allow_credentials=True` with an **explicit** origin allowlist (`*` is rejected with credentials)
    - `credentials: "include"` client‑side (already specced)
 
-   `SameSite=None` is only needed if the frontend lives on a *different* registrable domain (e.g.
-   `qwatch.vercel.app` vs `qwatch.dev`) — and that path is fragile (Safari ITP blocks third‑party
-   cookies regardless). **So: one apex, subdomain split. ~20 lines of CORS config, not a blocker.**
+   `SameSite=None` is only needed on a *different* registrable domain (`qwatch.vercel.app` vs
+   `qwatch.dev`) — fragile (Safari ITP blocks third‑party cookies regardless). **One apex, subdomain
+   split. ~20 lines of CORS, not a blocker.**
+
+5. **Return‑URL preservation (for §9.5 session‑expiry).** Landing back on `/app/runs/abc` after re‑auth
+   means the path survives GitHub's OAuth round trip — the callback doesn't know where the user came
+   from. Carry it in the OAuth `state` (already minted for CSRF) or a short‑lived pre‑redirect cookie.
+   **Validate server‑side: relative same‑origin paths only — reject any scheme or leading `//`.** An
+   unvalidated return‑URL on an OAuth callback is a textbook open redirect; don't let it ship as
+   `redirect(request.query.next)`.
 
 **Needed soon, not blocking:**
 
-4. **`GET /account`** — current account (tier, `github_login`, stripe status) for header + billing.
-5. **`GET /runs` filter + pagination** — `?repo_id=` + paging for the repo Runs tab / all‑runs view.
+6. **`GET /account`** — current account (tier, `github_login`, stripe status) for header + billing.
+7. **`GET /runs` filter + pagination** — `?repo_id=` + paging for the repo Runs tab / all‑runs view.
 
 **For failure states (§9.5):**
 
-6. **Cancel a run** — `POST /runs/{id}/cancel` (or `DELETE`). None exists today; a hung/expensive run
-   can only be watchdog‑killed on timeout, not stopped by the user.
-7. **Stale‑run reaper + agent lease** — a local job whose agent dies stays `running` forever
-   (`reset_stale_jobs` only runs on restart). Needs a `last_heartbeat` on claimed jobs and a periodic
-   reaper that fails leases past a TTL, so §9.5's "agent disconnected" state is real, not a guess.
-8. **`installation.deleted` webhook** — mark an account's repos when the GitHub App is uninstalled, so
-   §5.3 can show them as disconnected instead of silently failing on the next run.
+8. **Cancel a run** — `POST /runs/{id}/cancel`. None exists today (only the watchdog timeout). Give it
+   its **own terminal status `cancelled`** (not `failed`), so intentional stops don't pollute failure
+   counts; for a *local* run it's **best‑effort** — the job is marked and the agent's late upload
+   ignored, since the agent only notices on its next poll.
+9. **Stale‑run reaper + agent lease** — a local job whose agent dies stays `running` forever
+   (`reset_stale_jobs` only runs on restart). Needs `last_heartbeat` on claimed jobs + a periodic reaper
+   that fails leases past a TTL, so §9.5's "agent disconnected" state is real, not a guess.
+10. **`installation.deleted` webhook** — mark an account's repos when the GitHub App is uninstalled, so
+    §5.3 shows them disconnected instead of silently failing on the next run.
 
 **Later:** SSE log stream (upgrade over polling, 6.D "later"); runners‑list endpoint (§5.7).
 
@@ -390,7 +438,7 @@ Some of these **block** the core loop — the "flag, don't build" framing in the
 
 - Contrast verified for every pair (§2.1); status **never color‑only** — always icon + label
   (`color-not-only`). Charts/counts get text alternatives.
-- Focus visible everywhere: 2px `--signal` ring; full keyboard nav; ⌘K and skip‑link.
+- Focus visible everywhere: 2px `--signal` ring; full keyboard nav and skip‑link (⌘K palette lands in §11.6).
 - `prefers-reduced-motion`: signal → static, streams resolve without motion, route transitions → plain
   crossfade.
 - Live regions: run status + log use `aria-live="polite"`; toasts don't steal focus.
@@ -402,15 +450,16 @@ Some of these **block** the core loop — the "flag, don't build" framing in the
 
 A tool whose value is *reporting failures* cannot handle its own worse than it handles the user's
 app. Every state below appears in week one; each names what the UI renders and the backend gap it
-implies (see §8.6–§8.8).
+implies (see §8.3, §8.5, §8.8–§8.10).
 
 | Situation | UI behavior | Backend need |
 |-----------|-------------|--------------|
-| **Run hangs / exceeds cost cap mid‑flight** | header shows *running* → resolves to **done (partial)** with a "N cases skipped — cost cap" note; a **Cancel** control while running | cost‑cap skip already exists engine‑side; **cancel endpoint** (§8.6) is missing |
-| **Local runner disconnects mid‑run** | after the lease TTL the run flips to **failed — "runner disconnected"**, not a permanent *running* | **lease + reaper** (§8.7) — UI can't infer this alone |
-| **GitHub App uninstalled / access revoked** | affected repo rows render **disconnected** with a *Reconnect* CTA; runs still readable | **`installation.deleted` webhook** (§8.8) |
+| **Run exceeds cost cap mid‑flight** | resolves to **done (partial)** — "N cases skipped, cost cap" (a real verdict outcome; §2.1 skip treatment) | already exists engine‑side |
+| **User cancels a running run** | **Cancel** control while running → **cancelled** — its own terminal state, not a failure | **cancel endpoint + `cancelled` status** (§8.8) |
+| **Local runner disconnects mid‑run** | after the lease TTL the run flips to **failed — "runner disconnected"**, not a permanent *running* | **lease + reaper** (§8.9) — UI can't infer this alone |
+| **GitHub App uninstalled / access revoked** | affected repo rows render **disconnected** with a *Reconnect* CTA; runs still readable | **`installation.deleted` webhook** (§8.10) |
 | **Monthly‑run limit hit on "Run now"** | 429 → inline *"Plan limit reached"* on the button with an **Upgrade** link (mirrors §5.8's 403 pattern) | already returns 429 |
-| **Session expires during a poll loop** | 401 → route to login **preserving the return URL**; on success land back on the exact run being watched, no lost context | already 401s |
+| **Session expires during a poll loop** | 401 → route to login **preserving the return URL**; on success land back on the exact run being watched | it 401s, but the return path needs the **round‑trip + validation** (§8.5) — *not* free |
 | **Report not ready / missing** | evidence panel shows a skeleton then *"No report for this run"* with a link to the log, never a broken embed | already 404s |
 
 Empty and error copy is interface‑voice and actionable (`error-recovery`), never an apology or a
@@ -430,29 +479,36 @@ fluid.
 Lazy order — each step is usable and demoable:
 
 1. **Foundation *that renders real data*** — Next + Tailwind + shadcn init; **token + font + radius
-   overrides** (§2); `SignalTrace` + `VerdictChip` primitives; app shell (sidebar, ⌘K, theme toggle);
-   GitHub callback + session wiring — **and the read‑only dashboard repo/runs list** (`GET /repos`,
-   `GET /runs`) so the first checkpoint shows real data, not a shell. **Build §5.3's runs table here,
-   with real repo names + commit SHAs at 1024px — it settles the type question (§2.2).** *(Backend:
-   the §8.3 cookie/CORS config alongside.)*
+   overrides** (§2); `VerdictChip`; a **static** app shell (sidebar, nav); GitHub callback + session +
+   the route guard (§7) — **and the read‑only dashboard repo/runs list** (`GET /repos`, `GET /runs`).
+   The checkpoint renders real data, not a shell. **Build §5.3's runs table here at 1024px with real
+   repo names + commit SHAs — it settles the type question (§2.2).** *No `SignalTrace` yet* (nothing is
+   live to animate — building it blind means re‑tuning in phase 2/3); no ⌘K, no theme toggle.
+   *(Backend: §8.4 cookie/CORS alongside; §8.3 report isolation before any report embed.)*
 2. **Core loop** — Connect repo → Repo settings + **Plan & areas toggles** (the headline feature) →
-   the aggregate running‑runs poll (§8.1) lighting up the dashboard.
+   the aggregate running‑runs poll (§8.1) lighting up the dashboard. **`SignalTrace` lands here**,
+   tuned against real run states.
 3. **Run detail** — the signature instrument panel + live log polling (§8.2 cursor) + shared‑element
    transition + the §9.5 failure states for a run.
 4. **Channels · Billing · Runners.**
 5. **Marketing/landing** (coded or Framer).
-6. **Polish** — motion orchestration, empty/error states everywhere, responsive + a11y pass, reduced‑
-   motion + light‑theme verification.
+6. **Polish + deferred chrome** — ⌘K palette, theme toggle, motion orchestration, empty/error states
+   everywhere, responsive + a11y pass, reduced‑motion + light‑theme verification.
 
 ## 12. Open decisions for you
 
 - **Marketing site:** coded in Next, or built in Framer‑the‑tool (app stays coded)?
-- **Hosting:** the earlier "same‑origin vs separate‑origin" framing was wrong (§8.3). The real
+- **Hosting:** the earlier "same‑origin vs separate‑origin" framing was wrong (§8.4). The real
   choice is **one apex with a subdomain split** (`app.` + `api.qwatch.dev` — recommended, cheap,
-  `SameSite=Lax`) vs. a **different registrable domain** (e.g. a platform default like `*.vercel.app`
-  — avoid; needs `SameSite=None` and fights Safari ITP). Recommended default: subdomain split.
-- **Log storage for the cursor (§8.2):** truncated tail (current) vs. full‑log file with an offset
-  cursor. This is the one real backend decision the live log depends on — pick before building §5.6.
+  `SameSite=Lax`) vs. a **different registrable domain** (`*.vercel.app` — avoid; needs `SameSite=None`
+  and fights Safari ITP). Recommended: subdomain split — **plus a second registrable domain for user
+  report content** (§8.3), which the split makes *mandatory*, not optional.
+- **Report content isolation (§8.3):** separate registrable domain + signed URLs (recommended,
+  correct‑under‑evolution) vs. sandboxed same‑domain iframe (cheaper, one attribute from wrong). A
+  domain purchase + serving change — decide before §5.6.
+- **Log storage (§8.2): recommended = full‑log‑file per run** (DB column kept as the tail for list
+  views). Barely open — §7's visibility‑pause makes a cursor over the truncated tail unsafe; the only
+  alternative is the explicit `gap` response, which is strictly more client code. Pick before §5.6.
 
 The type question (§2.2) is **not** an open preference — it's resolved by the "who authored the
 string" rule and validated empirically by building §5.3's table first (§11.1).
