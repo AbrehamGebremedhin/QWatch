@@ -45,6 +45,14 @@ def test_default_tier_is_free():
     assert db.get_tenant(tid)["tier"] == "free"
 
 
+def test_tier_and_stripe_customer_updates():
+    tid, _ = _tenant()
+    db.set_tier(tid, "pro")
+    assert db.get_tenant(tid)["tier"] == "pro"
+    db.set_stripe_customer(tid, "cus_9")
+    assert db.tenant_by_stripe_customer("cus_9")["id"] == tid
+
+
 def test_jobs_this_month_counts_only_this_tenant():
     a, _ = _tenant("a")
     b, _ = _tenant("b")

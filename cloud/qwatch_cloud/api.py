@@ -15,7 +15,7 @@ from fastapi.responses import FileResponse, RedirectResponse
 from pydantic import BaseModel
 
 from . import channels as channels_mod
-from . import config, db, github, security, tiers, worker
+from . import billing, config, db, github, security, tiers, worker
 
 SESSION_TTL = 30 * 86400  # dashboard session lifetime (seconds)
 
@@ -319,6 +319,48 @@ def remove_channel(cid: str, tenant=Depends(auth)):
     if not db.get_channel(cid, tenant["id"]):
         raise HTTPException(404, "channel not found")
     db.delete_channel(cid, tenant["id"])
+    return {"ok": True}
+
+
+# -- subscriptions (Stripe) (6.G) ---------------------------------------------
+
+class CheckoutRequest(BaseModel):
+    tier: str  # pro | max
+
+
+@app.post("/billing/checkout")
+def billing_checkout(req: CheckoutRequest, tenant=Depends(auth)):
+    """Start a Stripe Checkout for a paid tier; returns the hosted checkout URL to redirect to."""
+    if req.tier not in ("pro", "max"):
+        raise HTTPException(400, "tier must be 'pro' or 'max'")
+    try:
+        url = billing.create_checkout_session(tenant["id"], req.tier, tenant.get("stripe_customer_id"))
+    except Exception as e:
+        raise HTTPException(502, f"could not start checkout: {e}")
+    return {"url": url}
+
+
+@app.post("/webhooks/stripe")
+async def stripe_webhook(request: Request, stripe_signature: str = Header(None)):
+    event = billing.verify_event(await request.body(), stripe_signature)
+    if event is None:
+        raise HTTPException(400, "bad signature")  # never move a tier on an unverified event
+    obj = event.get("data", {}).get("object", {})
+    meta = obj.get("metadata", {}) or {}
+    if event.get("type") == "checkout.session.completed":
+        account_id = obj.get("client_reference_id") or meta.get("account_id")
+        if account_id and meta.get("tier"):
+            db.set_tier(account_id, meta["tier"])
+            if obj.get("customer"):
+                db.set_stripe_customer(account_id, obj["customer"])
+    elif event.get("type") == "customer.subscription.updated":
+        acct = db.tenant_by_stripe_customer(obj.get("customer"))
+        if acct and meta.get("tier"):
+            db.set_tier(acct["id"], meta["tier"])
+    elif event.get("type") == "customer.subscription.deleted":
+        acct = db.tenant_by_stripe_customer(obj.get("customer"))
+        if acct:
+            db.set_tier(acct["id"], "free")  # subscription ended -> back to free
     return {"ok": True}
 
 

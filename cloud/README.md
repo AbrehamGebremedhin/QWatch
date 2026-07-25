@@ -46,8 +46,38 @@ export GITHUB_WEBHOOK_SECRET=...    # shared secret for push-webhook verificatio
 export QWATCH_CLOUD_DASHBOARD_URL=https://app.example.com   # post-login redirect
 ```
 
-Repos with `execution = "local"` (localhost dev servers) are configured here but run through a
-local runner agent — dispatch to it is the next slice (roadmap 6.F); running one now returns 409.
+## Notification channels (6.E)
+
+Accounts connect their own telegram/slack/discord/email from the UI: `GET/POST/DELETE
+/channels`. A channel's secret (bot token / webhook URL / SMTP password) is Fernet-encrypted
+and never returned; the plan tier gates which kinds are allowed. Each run resolves the
+account's channels into the engine's channel list, `[notify.*]` config, and secret env vars
+([`channels.py`](qwatch_cloud/channels.py)) — the engine already sends to all four.
+
+## Local runner agent (6.F)
+
+Repos with `execution = "local"` (localhost dev servers) run through a local runner. On the
+user's machine: `POST /agent/tokens` (from the dashboard) mints a token, then
+
+```sh
+qwatch agent --server https://app.example.com --token qw_... --path /path/to/repo
+# or map several: --map owner/site=/code/site --map owner/api=/code/api
+```
+
+The agent claims the account's queued local jobs, runs the same engine against `localhost`,
+and uploads the results — localhost never touches the cloud's SSRF guard.
+
+## Subscriptions (6.G)
+
+`POST /billing/checkout {tier}` returns a Stripe Checkout URL; `POST /webhooks/stripe`
+(HMAC-verified) moves the account between tiers on `checkout.session.completed` /
+`customer.subscription.updated|deleted`. Tier enforcement already exists in `tiers.py`. Env:
+
+```sh
+export STRIPE_SECRET_KEY=sk_...      STRIPE_WEBHOOK_SECRET=whsec_...
+export STRIPE_PRICE_PRO=price_...    STRIPE_PRICE_MAX=price_...
+export QWATCH_CLOUD_BILLING_SUCCESS_URL=...  QWATCH_CLOUD_BILLING_CANCEL_URL=...   # optional
+```
 
 ## Run it
 
@@ -110,8 +140,8 @@ customers, and each is called out where it bites:
   signature verification are in (`github.py`); **proof of repo/site ownership** on connect is
   still open — a tenant can connect a `full_name`/`target_url` pair without a check (SSRF still
   guards hosted URLs; the installation token only reaches installed repos).
-- **Stripe metered billing** — cost is metered per job (`jobs.cost`); wiring it to Stripe is
-  roadmap 5.7.
+- **Stripe** ◑ — subscription billing is in (`billing.py`: Checkout + tier-moving webhook);
+  **metered usage** billing (charging by actual `jobs.cost` beyond the flat tier) is still open.
 - **Signed report URLs** — reports are auth-gated today; signed expiring URLs are the upgrade.
 - **Durable queue + crash recovery** — `queue.Queue` is in-memory; stale jobs are failed on
   restart rather than resumed. A broker (or a DB-polling worker) is the upgrade.

@@ -70,3 +70,26 @@ def github_private_key():
 def dashboard_url():
     """Where /auth/github/callback sends the browser after login."""
     return os.environ.get("QWATCH_CLOUD_DASHBOARD_URL", "/")
+
+
+# -- Stripe billing -----------------------------------------------------------
+
+def stripe_secret_key():
+    return os.environ.get("STRIPE_SECRET_KEY", "")
+
+
+def stripe_webhook_secret():
+    return os.environ.get("STRIPE_WEBHOOK_SECRET", "")
+
+
+def stripe_price(tier):
+    """Price id for a paid tier, e.g. STRIPE_PRICE_PRO / STRIPE_PRICE_MAX."""
+    return os.environ.get(f"STRIPE_PRICE_{tier.upper()}", "")
+
+
+def billing_success_url():
+    return os.environ.get("QWATCH_CLOUD_BILLING_SUCCESS_URL", dashboard_url())
+
+
+def billing_cancel_url():
+    return os.environ.get("QWATCH_CLOUD_BILLING_CANCEL_URL", dashboard_url())

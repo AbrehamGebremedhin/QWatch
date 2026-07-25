@@ -10,7 +10,7 @@ import zipfile
 import pytest
 from fastapi.testclient import TestClient
 
-from qwatch_cloud import api, db, github, security, tiers, worker
+from qwatch_cloud import api, billing, db, github, security, tiers, worker
 
 
 @pytest.fixture
@@ -82,6 +82,39 @@ def test_monthly_quota_blocks_over_limit(client, monkeypatch):
         assert client.post("/runs", json=body, headers=headers).status_code == 200
     blocked = client.post("/runs", json=body, headers=headers)
     assert blocked.status_code == 429 and "monthly run limit" in blocked.json()["detail"]
+
+
+# -- 6.G: Stripe subscriptions ------------------------------------------------
+
+def test_billing_checkout_returns_url(client, tenant, monkeypatch):
+    _, _, headers = tenant
+    monkeypatch.setattr(billing, "create_checkout_session",
+                        lambda acct, tier, customer_id=None: "https://checkout.stripe.test/x")
+    r = client.post("/billing/checkout", json={"tier": "pro"}, headers=headers)
+    assert r.status_code == 200 and r.json()["url"].startswith("https://checkout")
+    assert client.post("/billing/checkout", json={"tier": "gold"}, headers=headers).status_code == 400
+
+
+def test_stripe_webhook_upgrades_then_downgrades(client, tenant, monkeypatch):
+    tid, _, _ = tenant
+    upgrade = {"type": "checkout.session.completed",
+               "data": {"object": {"client_reference_id": tid,
+                                    "metadata": {"tier": "pro"}, "customer": "cus_1"}}}
+    monkeypatch.setattr(billing, "verify_event", lambda payload, sig: upgrade)
+    assert client.post("/webhooks/stripe", content=b"{}",
+                       headers={"Stripe-Signature": "x"}).status_code == 200
+    assert db.get_tenant(tid)["tier"] == "pro" and db.get_tenant(tid)["stripe_customer_id"] == "cus_1"
+
+    cancel = {"type": "customer.subscription.deleted", "data": {"object": {"customer": "cus_1"}}}
+    monkeypatch.setattr(billing, "verify_event", lambda payload, sig: cancel)
+    client.post("/webhooks/stripe", content=b"{}", headers={"Stripe-Signature": "x"})
+    assert db.get_tenant(tid)["tier"] == "free"  # subscription ended -> downgraded
+
+
+def test_stripe_webhook_rejects_bad_signature(client, monkeypatch):
+    monkeypatch.setattr(billing, "verify_event", lambda payload, sig: None)
+    assert client.post("/webhooks/stripe", content=b"{}",
+                       headers={"Stripe-Signature": "bad"}).status_code == 400
 
 
 # -- 6.E: notification channels -----------------------------------------------

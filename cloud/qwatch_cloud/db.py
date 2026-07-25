@@ -11,7 +11,7 @@ SCHEMA = """
 create table if not exists tenants(
   id text primary key, name text, api_key_hash text unique,
   github_token_enc text, github_installation_id text, github_login text,
-  tier text default 'free', created real);
+  stripe_customer_id text, tier text default 'free', created real);
 create table if not exists jobs(
   id text primary key, tenant_id text, repo text, url text,
   repo_id text, commit_sha text, log text,
@@ -87,6 +87,22 @@ def upsert_account_from_install(installation_id, login, tier="free"):
                   "values(?,?,?,?,?,?)",
                   (tid, login or str(installation_id), str(installation_id), login, tier, time.time()))
     return tid
+
+
+def set_tier(tenant_id, tier):
+    with connect() as c:
+        c.execute("update tenants set tier=? where id=?", (tier, tenant_id))
+
+
+def set_stripe_customer(tenant_id, customer_id):
+    with connect() as c:
+        c.execute("update tenants set stripe_customer_id=? where id=?", (customer_id, tenant_id))
+
+
+def tenant_by_stripe_customer(customer_id):
+    with connect() as c:
+        r = c.execute("select * from tenants where stripe_customer_id=?", (customer_id,)).fetchone()
+    return dict(r) if r else None
 
 
 def list_jobs(tenant_id, limit=50):

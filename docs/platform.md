@@ -216,10 +216,10 @@ choose areas · QA per commit, hosted and local). Then 6.D/6.E polish and 6.G mo
 Do the spine in order: **6.A → 6.B → 6.C → 6.F**. Each phase ships something usable on its own.
 File references point at what to touch/extend.
 
-**Status:** the backend for 6.A–6.F **and** 6.D is built and tested (64 cloud + 128 engine
-tests green). What's left: the **frontend SPA** (endpoints exist and are the contract), the
-one-time **GitHub App registration** on GitHub, and phases **6.E**/**6.G**. A few lazy
-divergences from the original plan are noted inline.
+**Status:** the backend for **all of 6.A–6.G** is built and tested (75 cloud + 129 engine
+tests green). What's left: the **frontend SPA** (endpoints exist and are the contract) and the
+one-time **GitHub App registration** + **Stripe price/webhook setup** on those providers. A few
+lazy divergences from the original plan are noted inline.
 
 ### 6.A — GitHub App + login + read-only dashboard
 - [ ] Register the GitHub App on GitHub (perms: `contents:read`, `issues:write`, `metadata:read`; subscribe to `push`; OAuth callback) — external, one-time; env vars in [cloud/README.md](../cloud/README.md)
@@ -259,14 +259,14 @@ divergences from the original plan are noted inline.
 - [ ] (later) SSE tail — only if polling feels slow
 
 ### 6.E — channels from the UI
-- [ ] `channels` table (Fernet-encrypted secrets, reuse [`security.py`](../cloud/qwatch_cloud/security.py))
-- [ ] `GET/POST/DELETE /channels`
-- [ ] Worker + agent inject channel config/env into the run (same as the GitHub token today)
+- [x] `channels` table (Fernet-encrypted secrets)
+- [x] `GET/POST/DELETE /channels` (tier-gated by the plan's allowed set; secrets never returned)
+- [x] Worker + agent inject channel names, `[notify.*]` config, and secret env into the run ([`channels.resolve`](../cloud/qwatch_cloud/channels.py))
 - [ ] Frontend: connect telegram / slack / discord / email
 
 ### 6.G — Stripe subscriptions from the UI
-- [ ] Stripe products/prices mapped to tiers
-- [ ] `POST /billing/checkout`; `POST /webhooks/stripe` → set `accounts.tier`
+- [x] Tier → Stripe price via `STRIPE_PRICE_*`; Checkout session created with tier metadata ([`billing.py`](../cloud/qwatch_cloud/billing.py))
+- [x] `POST /billing/checkout`; `POST /webhooks/stripe` (HMAC-verified) → `set_tier` on completed/updated/deleted
 - [ ] Frontend: billing page (current plan, upgrade/downgrade)
 
 ### Before untrusted customers (cross-cutting, not blocking the UI)
