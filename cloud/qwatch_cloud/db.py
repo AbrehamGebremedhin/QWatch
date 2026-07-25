@@ -166,6 +166,13 @@ def list_repos(tenant_id):
                 c.execute("select * from repos where tenant_id=? order by created", (tenant_id,))]
 
 
+def repos_by_full_name(full_name):
+    """Every connected repo with this GitHub full name — a push webhook fans out to all of them
+    (across accounts), then filters by installation + branch + qa_on_commit."""
+    with connect() as c:
+        return [dict(r) for r in c.execute("select * from repos where full_name=?", (full_name,))]
+
+
 def update_repo(repo_id, **fields):
     assignments = ",".join(f"{k}=?" for k in fields)
     with connect() as c:

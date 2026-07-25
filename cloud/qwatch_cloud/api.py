@@ -155,24 +155,63 @@ def get_repo_plan(repo_id: str, tenant=Depends(auth)):
     return {"cases": cases, "areas": areas, "generated": plan["generated"]}
 
 
-def enqueue_repo_run(tenant, repo, commit_sha=None):
-    """Create + dispatch a run for a connected repo. Local-execution repos need a runner agent
-    (6.F) — dispatch to it isn't built yet, so reject rather than hang the job."""
-    if repo["execution"] == "local":
-        raise HTTPException(409, "local execution needs a runner agent (not yet available)")
+def _over_quota(tenant):
     limit = tiers.get(tenant.get("tier")).get("monthly_runs", 0)
-    if limit and db.jobs_this_month(tenant["id"]) >= limit:
-        raise HTTPException(429, f"monthly run limit reached for the '{tenant['tier']}' plan ({limit}/mo)")
+    return bool(limit) and db.jobs_this_month(tenant["id"]) >= limit
+
+
+def dispatch_run(tenant, repo, commit_sha=None):
+    """Create a run for a connected repo and route it: hosted → cloud worker; local → left
+    'queued' for a runner agent to claim via GET /agent/jobs (6.F)."""
     jid = db.create_job(tenant["id"], repo["full_name"], repo["target_url"],
                         repo_id=repo["id"], commit_sha=commit_sha)
-    worker.enqueue(jid)
+    if repo["execution"] == "hosted":
+        worker.enqueue(jid)
     return jid
 
 
 @app.post("/repos/{repo_id}/runs")
 def run_repo(repo_id: str, tenant=Depends(auth)):
     repo = _owned_repo(repo_id, tenant)
-    return {"id": enqueue_repo_run(tenant, repo), "status": "queued"}
+    if _over_quota(tenant):
+        raise HTTPException(429, f"monthly run limit reached for the '{tenant['tier']}' plan")
+    return {"id": dispatch_run(tenant, repo), "status": "queued"}
+
+
+# -- commit trigger (GitHub push webhook) -------------------------------------
+
+def _branch_selected(branches, branch):
+    """repo.branches is 'all' or a comma-separated allowlist."""
+    return branches == "all" or branch in [b.strip() for b in branches.split(",") if b.strip()]
+
+
+@app.post("/webhooks/github")
+async def github_webhook(request: Request, x_github_event: str = Header(None),
+                         x_hub_signature_256: str = Header(None)):
+    body = await request.body()
+    if not github.verify_webhook(body, x_hub_signature_256):
+        raise HTTPException(401, "bad signature")  # unsigned/forged payloads never enqueue a run
+    if x_github_event != "push":
+        return {"ok": True, "ignored": x_github_event}
+    payload = json.loads(body)
+    branch = github.push_branch(payload.get("ref", ""))
+    full_name = payload.get("repository", {}).get("full_name", "")
+    installation_id = str(payload.get("installation", {}).get("id", "") or "")
+    commit_sha = payload.get("after") or None
+    if not branch or not full_name:
+        return {"ok": True, "ignored": "non-branch push"}
+
+    queued = []
+    for repo in db.repos_by_full_name(full_name):
+        if not repo["qa_on_commit"] or not _branch_selected(repo["branches"], branch):
+            continue
+        tenant = db.get_tenant(repo["tenant_id"])
+        if installation_id and tenant.get("github_installation_id") != installation_id:
+            continue  # only the installation that actually owns this repo
+        if _over_quota(tenant):
+            continue  # a webhook can't surface a 429 — skip silently, quota still holds
+        queued.append(dispatch_run(tenant, repo, commit_sha))
+    return {"ok": True, "queued": queued}
 
 
 # -- ad-hoc runs (unchanged) + status + dashboard list ------------------------

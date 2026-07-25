@@ -91,6 +91,12 @@ def list_repos(installation_id):
 
 # -- webhook signature --------------------------------------------------------
 
+def push_branch(ref):
+    """'refs/heads/main' -> 'main'; None for tags/other refs (we only QA branch pushes)."""
+    prefix = "refs/heads/"
+    return ref[len(prefix):] if ref and ref.startswith(prefix) else None
+
+
 def verify_webhook(body, signature_header):
     """Constant-time check of the X-Hub-Signature-256 header against the shared secret. Returns
     False on any missing/short/mismatched signature — a bad signature must never enqueue a run."""
