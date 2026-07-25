@@ -14,6 +14,8 @@ import threading
 import time
 from pathlib import Path
 
+LOG_TAIL = 20000  # keep the last N chars of streamed engine output in jobs.log
+
 from . import config, db, github, security, tiers
 
 _q = queue.Queue()
@@ -102,6 +104,25 @@ def _subprocess_env(tenant):
     return env
 
 
+def _run_streaming(jid, args, workdir, env, timeout):
+    """Run an engine subcommand, streaming its output into jobs.log line by line so the
+    dashboard can poll live progress mid-run. stderr is merged in (avoids a pipe deadlock and
+    keeps the error tail); a watchdog kills a job that overruns the timeout. Returns (rc, out)."""
+    proc = subprocess.Popen(["qwatch", *args], cwd=workdir, env=env, text=True,
+                            stdout=subprocess.PIPE, stderr=subprocess.STDOUT, bufsize=1)
+    killer = threading.Timer(timeout, proc.kill)
+    killer.start()
+    lines = []
+    try:
+        for line in proc.stdout:
+            lines.append(line)
+            db.update_job(jid, log="".join(lines)[-LOG_TAIL:])
+        proc.wait()
+    finally:
+        killer.cancel()
+    return proc.returncode, "".join(lines)
+
+
 def execute_job(jid):
     job = db.get_job(jid)
     if not job:
@@ -134,12 +155,13 @@ def execute_job(jid):
         if job.get("repo_id"):
             _persist_plan(workdir, job["repo_id"], job.get("commit_sha"))
 
-    result = run("run")  # exit 0 = all pass, 1 = some tests failed — both are a completed job
+    # exit 0 = all pass, 1 = some tests failed — both are a completed job
+    rc, out = _run_streaming(jid, ("run",), workdir, env, config.job_timeout())
     cost, run_dir = _collect(workdir)
-    ok = result.returncode in (0, 1)
+    ok = rc in (0, 1)
     db.update_job(jid, status="done" if ok else "failed", cost=cost,
                   run_dir=str(run_dir) if run_dir else None,
-                  error=None if ok else f"run errored: {result.stderr[-500:]}",
+                  error=None if ok else f"run errored: {out[-500:]}",
                   finished=time.time())
 
 

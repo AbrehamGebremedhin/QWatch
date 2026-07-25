@@ -317,6 +317,15 @@ def get_run(jid: str, tenant=Depends(auth)):
     return {k: job[k] for k in PUBLIC_JOB_FIELDS}
 
 
+@app.get("/runs/{jid}/log")
+def get_run_log(jid: str, tenant=Depends(auth)):
+    """Streamed engine output so far — poll this alongside status for live progress."""
+    job = db.get_job(jid, tenant["id"])
+    if not job:
+        raise HTTPException(404, "run not found")
+    return {"status": job["status"], "log": job["log"] or ""}
+
+
 @app.get("/runs/{jid}/report")
 def get_report(jid: str, tenant=Depends(auth)):
     job = db.get_job(jid, tenant["id"])

@@ -208,3 +208,67 @@ choose areas · QA per commit, hosted and local). Then 6.D/6.E polish and 6.G mo
 - **Durable queue / crash recovery** — the in-process `queue.Queue` is fine until concurrency
   hurts; the upgrade path is already named in [cloud/README.md](../cloud/README.md).
 - **Signed report URLs, multi-provider LLM keys** — as in Phase 5's deferred list.
+
+---
+
+## Action plan (checklist)
+
+Do the spine in order: **6.A → 6.B → 6.C → 6.F**. Each phase ships something usable on its own.
+File references point at what to touch/extend.
+
+**Status:** the backend for 6.A–6.F **and** 6.D is built and tested (64 cloud + 128 engine
+tests green). What's left: the **frontend SPA** (endpoints exist and are the contract), the
+one-time **GitHub App registration** on GitHub, and phases **6.E**/**6.G**. A few lazy
+divergences from the original plan are noted inline.
+
+### 6.A — GitHub App + login + read-only dashboard
+- [ ] Register the GitHub App on GitHub (perms: `contents:read`, `issues:write`, `metadata:read`; subscribe to `push`; OAuth callback) — external, one-time; env vars in [cloud/README.md](../cloud/README.md)
+- [x] Account identity: `github_installation_id` + `github_login` on the account (kept the `tenants` table name — the rename to `accounts` was churn-only, deferred)
+- [x] `GET /auth/github` + `/auth/github/callback` → upsert account by installation id, Fernet-signed session cookie
+- [x] Installation-token helper ([`github.installation_token`](../cloud/qwatch_cloud/github.py)); worker injects it for App accounts with custody
+- [x] `GET /github/repos` (installable) + `GET /repos` (connected)
+- [x] `GET /runs` — list the account's runs
+- [ ] Frontend skeleton: login → repo list → runs list → embed the existing `report.html`
+- [ ] Retire operator `add-tenant` (kept for now; `POST /agent/tokens` mints keys for App accounts)
+
+### 6.B — per-repo config + persisted plan + area toggles
+- [x] New `repos` + `plans` tables
+- [x] **Engine:** `[plan] areas = [...]` allowlist honored in the run path + test
+- [x] `POST /repos`, `PATCH /repos/{id}` (target_url, branches, enabled_areas, qa_on_commit, execution)
+- [x] `GET /repos/{id}/plan` returns the stored plan + its areas (first run generates & persists it — no separate `POST .../plan` needed)
+- [x] **Worker:** reuses the stored plan, writes `[plan] areas` from `enabled_areas`, stopped re-planning every job
+- [ ] Frontend: repo settings page; plan/areas view with per-area toggles
+
+### 6.C — commit trigger + branch selection
+- [x] **Engine:** `gh_tools` reads a passed ref, not always `default_branch` + test
+- [x] `POST /webhooks/github`: verify signature → match branch vs `repos.branches` (`all`/list) → enqueue pinned to `commit_sha`
+- [x] `jobs`: `repo_id`, `commit_sha` (+ `log`)
+- [ ] Frontend: `qa_on_commit` toggle + branch selector (all / explicit list)
+
+### 6.F — local runner agent
+- [~] Auth: account bearer token via `POST /agent/tokens` (simpler than device-code; no `runners` table yet — any agent for the account claims its local jobs)
+- [x] `qwatch agent --server --token [--path/--map] [--once] [--poll]` — polls, runs the engine locally, uploads
+- [x] `GET /agent/jobs` — atomically claims `execution: local` jobs (skips the cloud worker)
+- [x] `POST /agent/jobs/{id}/result` — raw-zip upload of `.qwatch` (not multipart) with a zip-slip guard; reuses `worker._collect` + persists a first-run plan
+- [x] Dispatch split: local repos left `queued` for the agent, hosted → cloud worker
+- [ ] Frontend: register/show runners; pin a repo to a runner (needs the `runners` table)
+
+### 6.D — live progress
+- [x] Stream hosted job stdout → `jobs.log` line-by-line (agent uploads its log too)
+- [x] `GET /runs/{id}/log` (poll status + log)
+- [ ] (later) SSE tail — only if polling feels slow
+
+### 6.E — channels from the UI
+- [ ] `channels` table (Fernet-encrypted secrets, reuse [`security.py`](../cloud/qwatch_cloud/security.py))
+- [ ] `GET/POST/DELETE /channels`
+- [ ] Worker + agent inject channel config/env into the run (same as the GitHub token today)
+- [ ] Frontend: connect telegram / slack / discord / email
+
+### 6.G — Stripe subscriptions from the UI
+- [ ] Stripe products/prices mapped to tiers
+- [ ] `POST /billing/checkout`; `POST /webhooks/stripe` → set `accounts.tier`
+- [ ] Frontend: billing page (current plan, upgrade/downgrade)
+
+### Before untrusted customers (cross-cutting, not blocking the UI)
+- [ ] Container egress isolation — swap [`worker.py`](../cloud/qwatch_cloud/worker.py) for a sandboxed dispatcher (the real SSRF defense)
+- [ ] Durable queue + crash recovery (broker or DB-polling worker)

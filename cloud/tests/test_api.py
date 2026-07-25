@@ -84,6 +84,18 @@ def test_monthly_quota_blocks_over_limit(client, monkeypatch):
     assert blocked.status_code == 429 and "monthly run limit" in blocked.json()["detail"]
 
 
+def test_run_log_is_served_and_scoped(client, tenant):
+    tid, _, headers = tenant
+    jid = db.create_job(tid, "r", "https://x.example.com")
+    db.update_job(jid, status="running", log="[1/3] a: PASS")
+    body = client.get(f"/runs/{jid}/log", headers=headers).json()
+    assert body["status"] == "running" and "[1/3] a: PASS" in body["log"]
+    other = security.new_api_key()
+    db.create_tenant("other", security.hash_key(other))
+    assert client.get(f"/runs/{jid}/log",
+                      headers={"Authorization": f"Bearer {other}"}).status_code == 404
+
+
 def test_report_404_before_run_finishes(client, tenant, monkeypatch):
     _resolves_public(monkeypatch)
     monkeypatch.setattr(worker, "enqueue", lambda jid: None)
