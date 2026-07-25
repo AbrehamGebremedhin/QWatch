@@ -217,7 +217,8 @@ Do the spine in order: **6.A → 6.B → 6.C → 6.F**. Each phase ships somethi
 File references point at what to touch/extend.
 
 **Status:** the backend for **all of 6.A–6.G** is built and tested (75 cloud + 129 engine
-tests green). What's left: the **frontend SPA** (endpoints exist and are the contract) and the
+tests green). What's left: the **frontend SPA** (design + build plan in
+[docs/frontend-plan.md](frontend-plan.md); endpoints exist and are the contract) and the
 one-time **GitHub App registration** + **Stripe price/webhook setup** on those providers. A few
 lazy divergences from the original plan are noted inline.
 
