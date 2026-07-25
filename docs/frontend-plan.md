@@ -4,9 +4,10 @@ A design + build plan for the QWatch dashboard. **Plan only — no frontend code
 Stack: **Next.js (App Router) + TypeScript + Tailwind + shadcn/ui + Framer Motion**, talking to
 the Phase 6 FastAPI backend ([docs/platform.md](platform.md)).
 
-> Tooling note — "Framer": read as **Framer Motion** (the React animation library) for the app.
-> Framer‑the‑builder is optional for the public marketing site only; the authenticated product is
-> coded (it needs auth'd, live, stateful views a page builder can't own). Flagged where it matters.
+> Tooling note — "Framer": read as the React animation library, which is now the independent
+> **`motion`** package (motion.dev). `framer-motion` still installs as a legacy alias; new work
+> imports from `motion/react`. Framer‑the‑builder is optional for the public marketing site only;
+> the authenticated product is coded (it needs auth'd, live, stateful views a page builder can't own).
 
 ---
 
@@ -55,11 +56,11 @@ dashboard. Three decisions carry it, each a deliberate divergence from the defau
    **desaturated teal‑ink** canvas (not flat black, not slate), it reads as a lit instrument at
    night — designed, not defaulted.
 
-**The one risk, justified:** using **monospace as a primary UI voice** — labels, nav, chips,
-metrics, timestamps are all mono "readouts," not just code blocks. QWatch's native material *is*
-structured text (test ids, selectors, logs), so a mono‑forward interface is grounded in the
-subject, and no template does it. Boldness is spent here and on the signature (§2.4); everything
-else stays quiet.
+**The one risk, justified:** the whole identity rides on **warm bone on cool teal‑ink + a single
+reserved cyan signal + one live "signal" motif** (§2.4) — no drop shadows, no second accent, no
+decoration. Boldness is spent there. Mono is grounded but *disciplined* to machine‑authored
+strings (§2.2), not spent as chrome — a daily tool has to scan fast, and novelty‑as‑chrome wears
+badly.
 
 ### 2.1 Color tokens
 
@@ -74,8 +75,8 @@ designed together (`dark-mode-pairing`), never a naive inversion.
 --bone:         #ECE7DD   /* primary text — warm off‑white (the anti‑cliché move)      */
 --bone-dim:     #8A9BA0   /* secondary text / muted — desaturated teal‑grey            */
 --hairline:     #22333A   /* borders, dividers, grid rules — low contrast              */
---signal:       #2DE1D2   /* brand accent — "watching / live"; reserved, never status  */
---signal-deep:  #12A99C   /* signal pressed / on light                                 */
+--signal:       #29C6E6   /* brand accent — "watching / live"; cyan‑leaning, reserved   */
+--signal-deep:  #1490AD   /* signal pressed / on light                                 */
 
 /* Status — verdict + evidence ONLY, always paired with an icon or label */
 --pass:  #4ADE80   --fail:  #FB7185   --flaky: #FBBF24   --skip: #64748B
@@ -84,34 +85,49 @@ designed together (`dark-mode-pairing`), never a naive inversion.
 ```
 /* Light — "daylight bench" (theme pair) */
 --ink:#F4F2EC  --ink-raised:#FFFFFF  --ink-sunken:#ECE9E0  --bone:#14201F
---bone-dim:#5A6B6A  --hairline:#DAD6CB  --signal:#0EA79B  --signal-deep:#0B7E75
+--bone-dim:#5A6B6A  --hairline:#DAD6CB  --signal:#0E8FA7  --signal-deep:#0B6E80
 --pass:#15803D  --fail:#BE123C  --flaky:#B45309  --skip:#64748B
 ```
 
 Contrast: bone/ink ≈ 15:1; bone‑dim/ink ≈ 7:1. `--signal` is for large text, icons, strokes,
-focus — **not** small body text. Verify every pair with a checker before build (`color-accessible-pairs`).
+focus — **not** small body text. **The signal is deliberately cyan, not teal‑green:** `--pass`
+green and a teal accent converge under deuteranopia, and the whole premise is that green means
+*pass* and the brand must not compete with it — so the accent sits well clear on the hue wheel
+(and the armed‑signal dot never carries meaning by color alone). Verify every pair, and run
+signal‑vs‑pass through a CVD simulator, before build (`color-accessible-pairs`, `color-not-only`).
 
-### 2.2 Typography — three roles, grounded
+### 2.2 Typography — the boundary is *who authored the string*
 
-Not Inter/Geist. Roles encode *who is speaking*: the machine, the product, or prose.
+Not Inter/Geist. The rule is one sentence and enforceable in review: **mono renders
+machine‑authored content; the product's own voice is set in the display and prose faces.** This
+keeps the "instrument" reading exactly where it's grounded (the machine's output) without taxing
+scan speed on the surfaces users hit most. Mono is ~15–20% wider per glyph than a proportional
+sans, and nav/headers in wide uppercase mono eat the horizontal budget a dense table needs — so
+nav labels and eyebrows are *not* mono.
 
-| Role | Face | Used for | Why |
-|------|------|----------|-----|
-| **Readout** (mono) | **JetBrains Mono** | nav labels, verdict chips, ids, metrics, timestamps, logs, table figures | the instrument's own voice; legible for logs; `number-tabular` everywhere |
-| **Display** (grotesk, restraint) | **Space Grotesk** | hero, page titles, big counts, section eyebrows | technical character without Inter's neutrality |
-| **Prose** (humanist sans) | **IBM Plex Sans** | report bodies, descriptions, empty states, marketing paragraphs | warm, readable, IBM‑instrument heritage |
+| Role | Face | Renders | |
+|------|------|---------|---|
+| **Machine** (mono) | **JetBrains Mono** | ids, selectors, commit SHAs, timestamps, log lines, **all numeric figures** (`tabular-nums`), verdict chips | strings the *system* authored |
+| **Product** (grotesk) | **Space Grotesk** | nav labels, section eyebrows, page titles, hero, big counts, button text | the product's voice |
+| **Prose** (humanist sans) | **IBM Plex Sans** | report bodies, descriptions, empty states, marketing paragraphs | anything a human reads at length |
 
 ```ts
 // tailwind fontFamily
-mono:    ['"JetBrains Mono"', 'ui-monospace', 'monospace'],   // "readout"
-display: ['"Space Grotesk"', 'system-ui', 'sans-serif'],
-sans:    ['"IBM Plex Sans"', 'system-ui', 'sans-serif'],
+mono:    ['"JetBrains Mono"', 'ui-monospace', 'monospace'],   // machine-authored only
+display: ['"Space Grotesk"', 'system-ui', 'sans-serif'],      // product voice
+sans:    ['"IBM Plex Sans"', 'system-ui', 'sans-serif'],      // prose
 ```
 
 Scale (tabular figures on all data): 12 / 13 / 14 / 16 / 20 / 28 / 40. Body 16, line-height 1.5,
-measure 65–75ch in reports. Labels: mono, 12px, `tracking‑[0.14em]`, uppercase — the "instrument
-label" texture. Display: `tracking‑[-0.02em]`, weight 500–600, used sparingly.
-`font-display: swap` + metric-adjusted fallbacks to avoid CLS.
+measure 65–75ch in reports. Eyebrows/labels: **display**, 12px, `tracking‑[0.12em]`, uppercase.
+Display headings: `tracking‑[-0.02em]`, weight 500–600, sparingly. `font-display: swap` +
+metric‑adjusted fallbacks to avoid CLS.
+
+> **Settle this empirically, not by taste.** Build §5.3's runs table first, with real repo names
+> and 7‑char commit SHAs, at 1024px. If mono column *headers* (now display) and mono *data* fit
+> without truncation or horizontal scroll, the boundary holds; if the data itself is tight, that's
+> a column‑set problem, not a font problem. This is the highest‑density surface — it decides the
+> type system.
 
 ### 2.3 Form & texture (how shadcn stops looking like shadcn)
 
@@ -141,20 +157,18 @@ It ties the product's name (*watch*) to a single, functional, reused motif — n
 never in more than one place per view. Reduced‑motion → a static dashed rule (meaning preserved,
 motion dropped). This is the boldness; everything around it stays disciplined.
 
-### 2.5 Critique pass (divergence from the three AI clichés)
+### 2.5 Sanity check (a check, not the rationale)
 
-- **Cliché #1** (cream + high‑contrast serif + terracotta): not used — no serif display, no cream.
-- **Cliché #2** (near‑black + acid green/vermilion): **actively escaped** — teal‑*ink* not black/slate,
-  **warm bone** not cold white, a **teal‑aqua signal** (not green/vermilion) used *with restraint*,
-  and status color **quarantined to verdicts**. The accent is grounded in "oscilloscope/watch," not
-  chosen for pop.
-- **Cliché #3** (broadsheet, hairline rules, zero‑radius, dense columns): we borrow *rules and
-  density* (they're right for an instrument) but avoid the newspaper look via the mono‑readout voice,
-  the 3px radius (not 0), and the signal motif — it reads as a control panel, not a newspaper.
+The rationale is §2.2–§2.4; this is just the pre‑flight against the three known AI‑design defaults.
+Not cream+serif+terracotta. Escapes near‑black+acid‑green (teal‑ink not black, warm bone not cold
+white, a reserved cyan signal, status quarantined to verdicts). Borrows *rules and density* from the
+broadsheet look **on purpose** — they're right for an instrument — while the 3px radius, cyan signal,
+and mono‑readout data keep it a control panel, not a newspaper. That last one isn't a concession; the
+density is the point.
 
 ---
 
-## 3. Motion language (Framer Motion)
+## 3. Motion language (`motion` / Framer Motion)
 
 Deliberate, meaning-bearing, interruptible, `prefers-reduced-motion`‑aware. Global tokens so every
 animation shares one rhythm (`motion-consistency`): enter 220ms ease‑out, exit 140ms ease‑in
@@ -293,32 +307,82 @@ scroll‑area, separator, avatar, alert, collapsible, hover‑card.
 
 ---
 
-## 7. Live data, state, and fetching
+## 7. Live data, state, and fetching (the contract)
 
-- **TanStack Query** for server state. Live surfaces (a running run's status + log, dashboard's
-  running rows) **poll** `GET /runs/{id}` + `/log` on a short interval while `status === "running"`,
-  stop on terminal. This matches the backend's current polling contract (SSE is the later upgrade,
-  6.D notes).
+**All `/app/*` routes are client components.** Cookie auth + poll‑driven live state + TanStack
+Query means there is no server‑fetching win to chase here — don't build RSC data flows that get
+`"use client"` bolted on later. The marketing routes can be server/static; the app is a client SPA
+behind auth.
+
+**TanStack Query** for server state. The polling is a product decision (perceived liveness vs. our
+own infra bill), so the numbers are specced here, not left to build:
+
+- **Dashboard liveness is a single aggregate poll, never per‑repo fan‑out.** Ten running repos must
+  not become ten `GET /runs/{id}` calls per tick (~300 req/min from one idle tab). The dashboard
+  polls **one** `GET /runs?status=running` (§8, new + blocking) and maps results onto rows.
+- **Run detail** polls `GET /runs/{id}` for status/cost and `GET /runs/{id}/log?since=<cursor>` for
+  *incremental* log (§8, new + blocking — see the truncation caveat there). It never re‑downloads
+  the whole log.
+- **Interval escalation** (a running run, `refetchInterval` as a function of elapsed): **2s** for the
+  first 60s, **5s** to 5 min, **15s** after. Stop on any terminal status.
+- **`refetchIntervalInBackground: false`** + pause when `document.visibilityState === "hidden"`;
+  resume + immediate refetch on focus.
+- **On repeated 5xx / network loss:** exponential backoff, and the UI shows a *"reconnecting…"*
+  state on the run header (not a silent stall). A 401 mid‑poll → §9.5 (session‑expiry).
+- **Log rendering** is virtualized (`LogTail`), capped to the last N lines in view; the cursor drives
+  append‑only growth so memory stays flat.
 - Auth = the backend's `qw_session` httpOnly cookie; all requests `credentials: "include"`.
-- Optimistic UI on toggles (area/qa‑on‑commit) with rollback on error + toast.
+- Optimistic UI on toggles (area / qa‑on‑commit) with rollback + toast on error.
 - Every mutation: disabled control + spinner while pending (`loading-buttons`), success/error toast
   with a recovery path (`error-recovery`).
 
 ---
 
-## 8. Backend follow‑ups the frontend needs (small — flag, don't build here)
+## 8. Backend follow‑ups the frontend needs
 
-1. **`GET /account`** — current account (tier, `github_login`, stripe status) for the header + billing.
-   No "me" endpoint exists yet; tiny addition.
-2. **Cross‑origin session** — if the dashboard is a separate origin, the session cookie needs
-   `SameSite=None; Secure` + CORS `allow_credentials`. Simplest alternative: **serve the frontend
-   same‑origin** behind the API (a `/app` mount or a reverse proxy) and keep `SameSite=Lax`.
-3. **`GET /runs` filter + pagination** — currently returns 50 recent; add `?repo_id=` and paging for
-   the repo Runs tab and an all‑runs view.
-4. **Runners list endpoint** — for §5.7 (there's no `runners` table yet; deferred in 6.F).
-5. **SSE log stream** — optional upgrade over polling for the live log (6.D "later").
+Some of these **block** the core loop — the "flag, don't build" framing in the first draft was wrong.
 
-None block the frontend build; #1 and #2 are the only ones the core loop wants early.
+**Blocking (the live dashboard doesn't work without them):**
+
+1. **Aggregate running‑runs poll** — `GET /runs?status=running` (account‑scoped). Without it the
+   dashboard fan‑outs to one poll per running repo (§7a). Small: a `WHERE status='running'` variant of
+   `list_jobs`.
+2. **Log cursor** — `GET /runs/{id}/log?since=<cursor>` returning *only new* lines + the next cursor.
+   **Caveat the first draft missed:** `jobs.log` is currently a **truncated tail** (`LOG_TAIL=20000`
+   chars in `worker.py`), so a byte offset is unstable once the log wraps. The honest fix is to key the
+   cursor to a **monotonic line index** (store an appended line count, or persist the full log to a file
+   and stream by offset) — i.e. this is a small backend change, not just a query param. Decide tail‑vs‑
+   full‑log storage here.
+
+**Session / hosting (this is the §12 hosting decision, corrected):**
+
+3. **`SameSite` was conflated with origin in the first draft.** `SameSite` is scoped to the
+   registrable domain (eTLD+1), *not* the origin. `app.qwatch.dev` → `api.qwatch.dev` is cross‑*origin*
+   but **same‑site**, so a `SameSite=Lax` cookie is still sent. For a subdomain split you need:
+   - cookie `Domain=.qwatch.dev; SameSite=Lax; Secure; HttpOnly`
+   - CORS `allow_credentials=True` with an **explicit** origin allowlist (`*` is rejected with credentials)
+   - `credentials: "include"` client‑side (already specced)
+
+   `SameSite=None` is only needed if the frontend lives on a *different* registrable domain (e.g.
+   `qwatch.vercel.app` vs `qwatch.dev`) — and that path is fragile (Safari ITP blocks third‑party
+   cookies regardless). **So: one apex, subdomain split. ~20 lines of CORS config, not a blocker.**
+
+**Needed soon, not blocking:**
+
+4. **`GET /account`** — current account (tier, `github_login`, stripe status) for header + billing.
+5. **`GET /runs` filter + pagination** — `?repo_id=` + paging for the repo Runs tab / all‑runs view.
+
+**For failure states (§9.5):**
+
+6. **Cancel a run** — `POST /runs/{id}/cancel` (or `DELETE`). None exists today; a hung/expensive run
+   can only be watchdog‑killed on timeout, not stopped by the user.
+7. **Stale‑run reaper + agent lease** — a local job whose agent dies stays `running` forever
+   (`reset_stale_jobs` only runs on restart). Needs a `last_heartbeat` on claimed jobs and a periodic
+   reaper that fails leases past a TTL, so §9.5's "agent disconnected" state is real, not a guess.
+8. **`installation.deleted` webhook** — mark an account's repos when the GitHub App is uninstalled, so
+   §5.3 can show them as disconnected instead of silently failing on the next run.
+
+**Later:** SSE log stream (upgrade over polling, 6.D "later"); runners‑list endpoint (§5.7).
 
 ---
 
@@ -334,6 +398,24 @@ None block the frontend build; #1 and #2 are the only ones the core loop wants e
   summary with anchors on multi‑error, auto‑focus first invalid.
 - Tables: `aria-sort`, sortable, horizontal scroll wrapper on mobile.
 
+## 9.5 Failure states (as non‑negotiable as §9)
+
+A tool whose value is *reporting failures* cannot handle its own worse than it handles the user's
+app. Every state below appears in week one; each names what the UI renders and the backend gap it
+implies (see §8.6–§8.8).
+
+| Situation | UI behavior | Backend need |
+|-----------|-------------|--------------|
+| **Run hangs / exceeds cost cap mid‑flight** | header shows *running* → resolves to **done (partial)** with a "N cases skipped — cost cap" note; a **Cancel** control while running | cost‑cap skip already exists engine‑side; **cancel endpoint** (§8.6) is missing |
+| **Local runner disconnects mid‑run** | after the lease TTL the run flips to **failed — "runner disconnected"**, not a permanent *running* | **lease + reaper** (§8.7) — UI can't infer this alone |
+| **GitHub App uninstalled / access revoked** | affected repo rows render **disconnected** with a *Reconnect* CTA; runs still readable | **`installation.deleted` webhook** (§8.8) |
+| **Monthly‑run limit hit on "Run now"** | 429 → inline *"Plan limit reached"* on the button with an **Upgrade** link (mirrors §5.8's 403 pattern) | already returns 429 |
+| **Session expires during a poll loop** | 401 → route to login **preserving the return URL**; on success land back on the exact run being watched, no lost context | already 401s |
+| **Report not ready / missing** | evidence panel shows a skeleton then *"No report for this run"* with a link to the log, never a broken embed | already 404s |
+
+Empty and error copy is interface‑voice and actionable (`error-recovery`), never an apology or a
+dead end. These are wired in the same phase as the surfaces they belong to, not deferred to "polish."
+
 ## 10. Responsive
 
 Desktop‑first instrument (the primary context) that degrades honestly: sidebar → top bar + drawer;
@@ -347,12 +429,16 @@ fluid.
 
 Lazy order — each step is usable and demoable:
 
-1. **Foundation** — Next + Tailwind + shadcn init; **token + font + radius overrides** (§2); the
-   `SignalTrace` + `VerdictChip` primitives; app shell (sidebar, ⌘K, theme toggle); GitHub callback +
-   session wiring. *(Do #8.1/#8.2 backend bits alongside.)*
-2. **Core loop** — Dashboard → Connect repo → Repo settings + **Plan & areas toggles** (the headline
-   feature). This alone demonstrates the product.
-3. **Run detail** — the signature instrument panel + live log polling + shared‑element transition.
+1. **Foundation *that renders real data*** — Next + Tailwind + shadcn init; **token + font + radius
+   overrides** (§2); `SignalTrace` + `VerdictChip` primitives; app shell (sidebar, ⌘K, theme toggle);
+   GitHub callback + session wiring — **and the read‑only dashboard repo/runs list** (`GET /repos`,
+   `GET /runs`) so the first checkpoint shows real data, not a shell. **Build §5.3's runs table here,
+   with real repo names + commit SHAs at 1024px — it settles the type question (§2.2).** *(Backend:
+   the §8.3 cookie/CORS config alongside.)*
+2. **Core loop** — Connect repo → Repo settings + **Plan & areas toggles** (the headline feature) →
+   the aggregate running‑runs poll (§8.1) lighting up the dashboard.
+3. **Run detail** — the signature instrument panel + live log polling (§8.2 cursor) + shared‑element
+   transition + the §9.5 failure states for a run.
 4. **Channels · Billing · Runners.**
 5. **Marketing/landing** (coded or Framer).
 6. **Polish** — motion orchestration, empty/error states everywhere, responsive + a11y pass, reduced‑
@@ -361,9 +447,14 @@ Lazy order — each step is usable and demoable:
 ## 12. Open decisions for you
 
 - **Marketing site:** coded in Next, or built in Framer‑the‑tool (app stays coded)?
-- **Hosting shape:** frontend same‑origin behind the API (simplest cookies) vs separate origin
-  (needs the CORS/cookie change in §8.2)?
-- **Type risk level:** keep the mono‑forward "readout" voice as specced (recommended, distinctive),
-  or dial mono back to data‑only for a more conventional feel?
+- **Hosting:** the earlier "same‑origin vs separate‑origin" framing was wrong (§8.3). The real
+  choice is **one apex with a subdomain split** (`app.` + `api.qwatch.dev` — recommended, cheap,
+  `SameSite=Lax`) vs. a **different registrable domain** (e.g. a platform default like `*.vercel.app`
+  — avoid; needs `SameSite=None` and fights Safari ITP). Recommended default: subdomain split.
+- **Log storage for the cursor (§8.2):** truncated tail (current) vs. full‑log file with an offset
+  cursor. This is the one real backend decision the live log depends on — pick before building §5.6.
+
+The type question (§2.2) is **not** an open preference — it's resolved by the "who authored the
+string" rule and validated empirically by building §5.3's table first (§11.1).
 
 Nothing here is built yet — this is the plan to build against.
