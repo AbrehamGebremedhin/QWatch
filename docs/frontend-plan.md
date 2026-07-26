@@ -295,16 +295,18 @@ docks its **evidence** on the right (like a scope readout). Header carries statu
 (`Progress`). The engine's `report.html` (`GET /runs/{id}/report`) is **untrusted HTML built from the
 user's app** — served from a **separate registrable domain via signed URL, no cookie** (§8.11) and
 framed with `sandbox` (without `allow-same-origin`) as defense in depth. **Live log** tails via
-`GET /runs/{id}/log?since=` polling, announced with `aria-live="polite"`. Reduced‑motion: results
-appear without the stream animation; the signal is static.
+`GET /runs/{id}/log?since=` polling into a `role="log"` region (`aria-live="off"` + jump‑to‑end; see
+§9). Reduced‑motion: results appear without the stream animation; the signal is static.
 
-**Local‑run state (a distinct view, not the hosted panel with empty regions).** A local run has no
-live cases, cost, or log — everything arrives on the agent's upload at completion (§8.2). Likely the
-*majority early case* (localhost dev server, before a deployed staging URL — §5.4 treats local and
-hosted as peers). So a local run in progress renders a **purposeful** state: *"Running on your
-machine. Results appear when the run finishes,"* with elapsed time, the live signal (honest — it *is*
-live), and **Cancel**; then it transitions to the full panel on completion. The alternative — make the
-agent stream cases/log as it runs — is a real parity‑vs‑scope decision, in §12, not phase 3.
+**Local‑run state — needed only if §12 picks completion‑only agent upload.** The §8.3 progress JSONL
+is written by the same engine on the agent, so *if the agent uploads it incrementally* (cheap — §12),
+a local run streams `cases[]`/log exactly like a hosted one and this state is unnecessary. **If** the
+agent uploads only at completion, a local run has no live data — so render a **purposeful** state
+rather than the hosted panel with empty regions: *"Running on your machine. Results appear when the
+run finishes,"* with elapsed time, the live signal (honest — it *is* live), and **Cancel**, then a
+transition to the full panel on completion. Local is likely the *majority early case* (localhost dev
+server, before a deployed staging URL — §5.4 treats them as peers), which is the argument for the
+incremental‑upload path.
 
 ### 5.7 Runners `/app/runners`  → `POST /agent/tokens`
 For **local** projects. Mint a token (`POST /agent/tokens`, shown once, copy‑to‑clipboard) and show
@@ -336,7 +338,7 @@ scroll‑area, separator, avatar, alert, collapsible, hover‑card.
 
 **Custom (the identity — not shadcn defaults):**
 `SignalTrace` (the signature) · `VerdictChip` (mono, status‑tinted, icon+label) · `RunStreamRow` ·
-`EvidencePanel` · `CostMeter` · `LogTail` (virtualized, `aria-live`) · `AreaChannelToggle` ·
+`EvidencePanel` · `CostMeter` · `LogTail` (virtualized, `role=log` + jump‑to‑end, *not* `aria-live`) · `AreaChannelToggle` ·
 `RepoStatusDot` · `StatusTable` (dense, sortable, tabular‑nums).
 
 **Deferred (built late, §11.6 — not from this list early):** `CommandPalette` (⌘K).
@@ -356,10 +358,10 @@ own infra bill), so the numbers are specced here, not left to build:
 - **Dashboard liveness is a single aggregate poll, never per‑repo fan‑out.** Ten running repos must
   not become ten `GET /runs/{id}` calls per tick (~300 req/min from one idle tab). The dashboard
   polls **one** `GET /runs?status=running` (§8, new + blocking) and maps results onto rows.
-- **Run detail** polls `GET /runs/{id}` for status/cost **and its `cases[]` per‑case progress** (§8.3
-  — the verdict‑stream's data source, which doesn't exist yet) and `GET /runs/{id}/log?since=` for
-  incremental log (§8.2). It never re‑downloads the whole log. *For a local run none of these three
-  stream* — see §5.6's local‑run state.
+- **Run detail** polls `GET /runs/{id}` (status/cost + `cases[]` per‑case progress, §8.3) with
+  `If-None-Match` so unchanged ticks return `304`, and `GET /runs/{id}/log?since=` for incremental log
+  (§8.2). It never re‑downloads the whole log or the whole case list. *Whether a local run streams
+  these depends on the §12 upload choice; if not, see §5.6's local‑run state.*
 - **Interval escalation** (a running run, `refetchInterval` as a function of elapsed): **2s** for the
   first 60s, **5s** to 5 min, **15s** after. Stop on any terminal status.
 - **`refetchIntervalInBackground: false`** + pause when `document.visibilityState === "hidden"`;
@@ -404,9 +406,18 @@ Some of these **block** the core loop — the "flag, don't build" framing in the
    **Traced one level down** ("the worker already knows this" is optimistic): the engine writes
    `results.json` only *at the end*, and the worker knows per‑case state only by parsing stdout — so
    the clean source is an **engine change**: append each finished case to a run‑dir progress file
-   (JSONL) as it resolves; the hosted worker reads that partial file into `cases[]`. **Never** parse
-   verdicts from the log tail client‑side — that couples the panel's spine to `print()` formatting.
-   **Until this exists, §11.3 can't be built as specced** — the panel is a completed‑run viewer.
+   (JSONL) as it resolves; the hosted worker reads that partial file into `cases[]`. Because the engine
+   is the **same binary on the agent**, that JSONL exists local‑side too — which is what makes §12's
+   local‑streaming call cheap, not a rearchitecture. **Never** parse verdicts from the log tail
+   client‑side — that couples the panel's spine to `print()` formatting.
+   - **`cases[]` is detail‑only.** It rides `GET /runs/{id}` and **must not** appear on §8.1's
+     aggregate poll or §8.7's list — or the cheap dashboard poll becomes the heaviest request in the app.
+   - **Don't re‑inherit the payload problem §8.2 just solved.** §7 polls this every 2s; a *matrix* run
+     (cases × engines × viewports, a paid‑tier dimension — §5.9) is 50–150 case objects. Guard it with an
+     **ETag / `If-None-Match`** (unchanged → `304`, no body; covers status + cost too, and most polls
+     mid‑case *are* unchanged), or a `?since_case=<n>` cursor if you'd rather stream than diff. ETag is
+     less code and covers more of the endpoint.
+   **Until this exists, §11.3b can't be built** — the panel renders completed runs only (§11.3a).
 
 **Session / hosting (the §12 hosting decision):**
 
@@ -470,7 +481,14 @@ Some of these **block** the core loop — the "flag, don't build" framing in the
 - Focus visible everywhere: 2px `--signal` ring; full keyboard nav and skip‑link (⌘K palette lands in §11.6).
 - `prefers-reduced-motion`: signal → static, streams resolve without motion, route transitions → plain
   crossfade.
-- Live regions: run status + log use `aria-live="polite"`; toasts don't steal focus.
+- **Live regions (rewritten now that cases resolve one at a time in the same panel — not phase‑6
+  polish, it changes what the components are):** exactly **one** `aria-live="polite"` region per run
+  panel, announcing **throttled summary transitions** ("7 of 12 complete, 1 failed"), no more than
+  every few seconds — never a second polite region competing with it. The **log is not announced**:
+  `role="log"` + `aria-live="off"`, keyboard‑reachable, with a "jump to end" control — a live‑tailing
+  region that never stops talking can't be used, so a screen‑reader user *inspects* it, not hears it.
+  Verdict‑stream rows are a plain list; each row's state is available **on focus**, not narrated.
+  Toasts use `aria-live` but don't steal focus.
 - Forms: visible labels (never placeholder‑only), inline validation on blur, error below field + a
   summary with anchors on multi‑error, auto‑focus first invalid.
 - Tables: `aria-sort`, sortable, horizontal scroll wrapper on mobile.
@@ -518,10 +536,12 @@ Lazy order — each step is usable and demoable:
 2. **Core loop** — Connect repo → Repo settings + **Plan & areas toggles** (the headline feature) →
    the aggregate running‑runs poll (§8.1) lighting up the dashboard. **`SignalTrace` lands here**,
    tuned against real run states.
-3. **Run detail** — the signature instrument panel, **gated on §8.3 `cases[]`** (no per‑case data =
-   no verdict stream, only a completed‑run viewer) + live log polling (§8.2) + the shared‑element
-   transition (architecture chosen in phase 1) + report embed & its isolation (§8.11) + the §5.6
-   local‑run state + the §9.5 failure states for a run.
+3. **Run detail — split so the signature surface isn't blocked behind the slowest dependency:**
+   - **3a (completed runs, needs only §8.2):** the panel layout, `RunStreamRow`, `EvidencePanel`,
+     `CostMeter`, log tail with the cursor, the shared‑element transition (architecture from phase 1),
+     and the §9.5 run failure states. Buildable the moment §8.2 lands — doesn't wait on the engine change.
+   - **3b (live):** `cases[]` streaming (§8.3) into the verdict stream, `SignalTrace` in the run header,
+     the §5.6 local‑run state (or local streaming), and report isolation (§8.11).
 4. **Channels · Billing · Runners.**
 5. **Marketing/landing** (coded or Framer).
 6. **Polish + deferred chrome** — ⌘K palette, theme toggle, motion orchestration, empty/error states
@@ -533,17 +553,22 @@ Lazy order — each step is usable and demoable:
 - **Hosting:** the earlier "same‑origin vs separate‑origin" framing was wrong (§8.4). The real
   choice is **one apex with a subdomain split** (`app.` + `api.qwatch.dev` — recommended, cheap,
   `SameSite=Lax`) vs. a **different registrable domain** (`*.vercel.app` — avoid; needs `SameSite=None`
-  and fights Safari ITP). Recommended: subdomain split — **plus a second registrable domain for user
-  report content** (§8.11), which the split makes *mandatory*, not optional.
+  and fights Safari ITP). Recommended: subdomain split. It also makes the **second registrable domain
+  for report content** (§8.11) the eventual requirement — but that's defense‑in‑depth on a **phase‑3**
+  schedule (§8.11's scoping check), not a day‑one purchase.
 - **Report content isolation (§8.11):** separate registrable domain + signed URLs (recommended,
   correct‑under‑evolution) vs. sandboxed same‑domain iframe (cheaper, one attribute from wrong). A
   domain purchase + serving change; **phase 3** (defense‑in‑depth, per §8.11's scoping check).
 - **Log storage (§8.2): recommended = full‑log‑file per run** (DB column kept as the tail for list
   views). Barely open — §7's visibility‑pause makes a cursor over the truncated tail unsafe; the only
   alternative is the explicit `gap` response, which is strictly more client code. Pick before §5.6.
-- **Local‑run parity (§5.6, §8.2):** ship the distinct *"runs on your machine"* completion‑only state
-  (cheap, honest, phase 3), or make the **agent stream** cases + log as it runs (first‑class local runs,
-  more work). Given local is likely the majority early case, this is a real product call, not a detail.
+- **Local‑run upload (§5.6, §8.3) — cheaper than it looks post‑§8.3.** The engine writes the progress
+  JSONL on the agent's machine too (same binary), so this is **not** "build agent streaming from
+  scratch." Once §8.3 ships (already blocking), the choice is just: does the agent **POST that file
+  incrementally** alongside its existing poll (small — local runs then stream like hosted, and §5.6's
+  separate state disappears) or **only at completion** (smaller — but local runs stay blank mid‑run)?
+  Fine to pick completion‑only for v1 — but choose it knowing the streaming path is *nearly paid for*,
+  not deferring it as "more work." Given local is likely the majority early case, lean incremental.
 - **Run‑detail routing (§3):** Next **View Transitions** vs an **intercepting‑route overlay** for the
   shared‑element morph — decided in **phase 1** because it dictates how `/app/runs/[id]` is built
   (modal *and* deep‑linkable page).
