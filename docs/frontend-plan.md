@@ -298,7 +298,7 @@ framed with `sandbox` (without `allow-same-origin`) as defense in depth. **Live 
 `GET /runs/{id}/log?since=` polling into a `role="log"` region (`aria-live="off"` + jump‑to‑end; see
 §9). Reduced‑motion: results appear without the stream animation; the signal is static.
 
-**Local‑run state — needed only if §12 picks completion‑only agent upload.** The §8.3 progress JSONL
+**Local‑run state — needed only if §12 picks completion‑only agent upload.** The §8.3 progress file
 is written by the same engine on the agent, so *if the agent uploads it incrementally* (cheap — §12),
 a local run streams `cases[]`/log exactly like a hosted one and this state is unnecessary. **If** the
 agent uploads only at completion, a local run has no live data — so render a **purposeful** state
@@ -402,8 +402,10 @@ Some of these **block** the core loop — the "flag, don't build" framing in the
    file per run** (disk/object storage), cursor on byte/line offset; keep the DB column as the tail for
    list views only. (Fallback if not: the endpoint returns `{stale_cursor, reset_from, gap:true}` and
    `LogTail` renders a visible "— log gap —" rule — but full‑log‑to‑file is cheaper and kills the
-   ambiguity.) **Hosted vs local:** only *hosted* runs stream (the worker tails stdout); a *local*
-   run's log arrives whole on the agent's upload at completion, so incremental polling is hosted‑only.
+   ambiguity.) **Hosted vs local:** the worker tails stdout for hosted runs. A local run's log streams
+   **only if §12 picks incremental agent upload** — the agent POSTs log chunks alongside the progress
+   file (§8.3), both of which it already has on disk; under completion‑only upload the log arrives whole
+   at the end.
 3. **Per‑case run progress — the verdict stream's data source.** §5.6's spine and §3's "results
    stream" need the **full planned case set with live statuses**: `{id, title, area, status,
    duration_ms}` per case — **queued, running, and resolved, with a denominator**. **No endpoint serves
@@ -413,11 +415,14 @@ Some of these **block** the core loop — the "flag, don't build" framing in the
    otherwise only via stdout — so the clean source is an **engine change**: **at run start write the
    full planned set** (already resolved — it's what `GET /repos/{id}/plan` serves) as `{…,
    status:"queued"}`, then **mutate each case's status in place** (queued → running → pass/fail/…) in a
-   run‑dir progress file; the hosted worker reads that file into `cases[]`. **Append‑only completions
+   run‑dir **progress file — a single JSON document, rewritten atomically** (temp file + rename) on each
+   transition; at 150 matrix cases it's a few KB, so a full rewrite is free and the reader never sees a
+   partial state (*not* JSONL — append‑only newline JSON would rebuild the very completion log this
+   rules out). The hosted worker reads that file into `cases[]`. **Append‑only completions
    would silently break three specced things** — §5.6's queued/running rows, the header `Progress`
    meter's total, and §9's "7 of 12" summary — so it must be the **full mutating list**, not a
    completion log. Because the engine
-   is the **same binary on the agent**, that JSONL exists local‑side too — which is what makes §12's
+   is the **same binary on the agent**, that progress file exists local‑side too — which is what makes §12's
    local‑streaming call cheap, not a rearchitecture. **Never** parse verdicts from the log tail
    client‑side — that couples the panel's spine to `print()` formatting.
    - **`cases[]` is detail‑only.** It rides `GET /runs/{id}` and **must not** appear on §8.1's
@@ -581,12 +586,13 @@ Lazy order — each step is usable and demoable:
   views). Barely open — §7's visibility‑pause makes a cursor over the truncated tail unsafe; the only
   alternative is the explicit `gap` response, which is strictly more client code. Pick before §5.6.
 - **Local‑run upload (§5.6, §8.3) — cheaper than it looks post‑§8.3.** The engine writes the progress
-  JSONL on the agent's machine too (same binary), so this is **not** "build agent streaming from
-  scratch." Once §8.3 ships (already blocking), the choice is just: does the agent **POST that file
-  incrementally** alongside its existing poll (small — local runs then stream like hosted, and §5.6's
-  separate state disappears) or **only at completion** (smaller — but local runs stay blank mid‑run)?
-  Fine to pick completion‑only for v1 — but choose it knowing the streaming path is *nearly paid for*,
-  not deferring it as "more work." Given local is likely the majority early case, lean incremental.
+  file **and** the log on the agent's machine too (same binary), so this is **not** "build agent
+  streaming from scratch." Once §8.3 ships (already blocking), the choice is just: does the agent **POST
+  the progress file + log chunks incrementally** alongside its existing poll (small — local runs then
+  stream like hosted, and §5.6's separate state disappears) or **only at completion** (smaller — but
+  local runs stay blank mid‑run)? Fine to pick completion‑only for v1 — but choose it knowing the
+  streaming path is *nearly paid for*, not "more work." Given local is likely the majority early case,
+  lean incremental. (This also decides §8.9: incremental POSTs double as the agent heartbeat.)
 - **Run‑detail routing (§3):** Next **View Transitions** vs an **intercepting‑route overlay** for the
   shared‑element morph — decided in **phase 1** because it dictates how `/app/runs/[id]` is built
   (modal *and* deep‑linkable page).
