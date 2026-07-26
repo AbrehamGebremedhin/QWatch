@@ -286,7 +286,7 @@ Three tabs (`Tabs`):
 │ ▰ profile-edit   running…      │  severity: major             │
 │ · settings-save    queued      │                              │
 ├───────────────────────────────┴──────────────────────────────┤
-│ LOG  ~~ [1/12] login-works: PASS … (live tail, aria-live)     │
+│ LOG  ~~ [1/12] login-works: PASS … (live tail, role=log)      │
 └──────────────────────────────────────────────────────────────┘
 ```
 Left **verdict stream** is the spine — driven by `GET /runs/{id}`'s `cases[]` (§8.3), *which does not
@@ -362,6 +362,11 @@ own infra bill), so the numbers are specced here, not left to build:
   `If-None-Match` so unchanged ticks return `304`, and `GET /runs/{id}/log?since=` for incremental log
   (§8.2). It never re‑downloads the whole log or the whole case list. *Whether a local run streams
   these depends on the §12 upload choice; if not, see §5.6's local‑run state.*
+- **304 handling (a five‑minute bug worth pre‑empting):** an *explicit* `If-None-Match` fetch that gets
+  `304` resolves with `status === 304` and an **empty body** — calling `.json()` throws (unlike the
+  browser's transparent HTTP‑cache revalidation, which hands back a cached `200`). So the `queryFn`
+  must return the **previous** query data on `304`, counting the fetch as successful so the interval
+  keeps ticking. Skip this and the run panel blanks every other poll.
 - **Interval escalation** (a running run, `refetchInterval` as a function of elapsed): **2s** for the
   first 60s, **5s** to 5 min, **15s** after. Stop on any terminal status.
 - **`refetchIntervalInBackground: false`** + pause when `document.visibilityState === "hidden"`;
@@ -400,13 +405,18 @@ Some of these **block** the core loop — the "flag, don't build" framing in the
    ambiguity.) **Hosted vs local:** only *hosted* runs stream (the worker tails stdout); a *local*
    run's log arrives whole on the agent's upload at completion, so incremental polling is hosted‑only.
 3. **Per‑case run progress — the verdict stream's data source.** §5.6's spine and §3's "results
-   stream" need *partial per‑case results mid‑run*: `{id, title, area, status, duration_ms}` per case,
-   growing as each finishes. **No endpoint serves this today** — `GET /runs/{id}` is run‑level,
-   `/report` is the completed artifact, `/log` is text. Add a `cases[]` array to `GET /runs/{id}`.
-   **Traced one level down** ("the worker already knows this" is optimistic): the engine writes
-   `results.json` only *at the end*, and the worker knows per‑case state only by parsing stdout — so
-   the clean source is an **engine change**: append each finished case to a run‑dir progress file
-   (JSONL) as it resolves; the hosted worker reads that partial file into `cases[]`. Because the engine
+   stream" need the **full planned case set with live statuses**: `{id, title, area, status,
+   duration_ms}` per case — **queued, running, and resolved, with a denominator**. **No endpoint serves
+   this today** — `GET /runs/{id}` is run‑level, `/report` is the completed artifact, `/log` is text.
+   Add a `cases[]` array to `GET /runs/{id}`. **Traced one level down** ("the worker already knows
+   this" is optimistic): the engine writes `results.json` only *at the end*, and knows per‑case state
+   otherwise only via stdout — so the clean source is an **engine change**: **at run start write the
+   full planned set** (already resolved — it's what `GET /repos/{id}/plan` serves) as `{…,
+   status:"queued"}`, then **mutate each case's status in place** (queued → running → pass/fail/…) in a
+   run‑dir progress file; the hosted worker reads that file into `cases[]`. **Append‑only completions
+   would silently break three specced things** — §5.6's queued/running rows, the header `Progress`
+   meter's total, and §9's "7 of 12" summary — so it must be the **full mutating list**, not a
+   completion log. Because the engine
    is the **same binary on the agent**, that JSONL exists local‑side too — which is what makes §12's
    local‑streaming call cheap, not a rearchitecture. **Never** parse verdicts from the log tail
    client‑side — that couples the panel's spine to `print()` formatting.
@@ -415,8 +425,10 @@ Some of these **block** the core loop — the "flag, don't build" framing in the
    - **Don't re‑inherit the payload problem §8.2 just solved.** §7 polls this every 2s; a *matrix* run
      (cases × engines × viewports, a paid‑tier dimension — §5.9) is 50–150 case objects. Guard it with an
      **ETag / `If-None-Match`** (unchanged → `304`, no body; covers status + cost too, and most polls
-     mid‑case *are* unchanged), or a `?since_case=<n>` cursor if you'd rather stream than diff. ETag is
-     less code and covers more of the endpoint.
+     mid‑case *are* unchanged). The mutating list settles the choice: `?since_case=<n>` only handles
+     *appends*, but statuses change **in place**, so ETag is the right one — a changed tick re‑sends the
+     whole list (bounded: ~one change every few seconds, a few KB even at 150 matrix cases); unchanged
+     ticks are `304`.
    **Until this exists, §11.3b can't be built** — the panel renders completed runs only (§11.3a).
 
 **Session / hosting (the §12 hosting decision):**
@@ -452,8 +464,11 @@ Some of these **block** the core loop — the "flag, don't build" framing in the
    until the agent's next poll notices (best‑effort; the agent's late upload is then ignored). §9.5
    needs that intermediate state, not a jump straight to `cancelled`.
 9. **Stale‑run reaper + agent lease** — a local job whose agent dies stays `running` forever
-   (`reset_stale_jobs` only runs on restart). Needs `last_heartbeat` on claimed jobs + a periodic reaper
-   that fails leases past a TTL, so §9.5's "agent disconnected" state is real, not a guess.
+   (`reset_stale_jobs` only runs on restart). Needs a reaper that fails leases past a TTL, so §9.5's
+   "agent disconnected" state is real, not a guess. **Coupled to §12's upload choice — don't build two
+   liveness mechanisms:** with *incremental* upload the progress POSTs **are** the heartbeat (TTL =
+   time‑since‑last‑POST); only *completion‑only* upload needs a dedicated `last_heartbeat` ping, with a
+   TTL generous enough not to reap a healthy long run mid‑case.
 10. **`installation.deleted` webhook** — mark an account's repos when the GitHub App is uninstalled, so
     §5.3 shows them disconnected instead of silently failing on the next run.
 
@@ -485,8 +500,11 @@ Some of these **block** the core loop — the "flag, don't build" framing in the
   polish, it changes what the components are):** exactly **one** `aria-live="polite"` region per run
   panel, announcing **throttled summary transitions** ("7 of 12 complete, 1 failed"), no more than
   every few seconds — never a second polite region competing with it. The **log is not announced**:
-  `role="log"` + `aria-live="off"`, keyboard‑reachable, with a "jump to end" control — a live‑tailing
-  region that never stops talking can't be used, so a screen‑reader user *inspects* it, not hears it.
+  keyboard‑reachable, with a "jump to end" control — a live‑tailing region that never stops talking
+  can't be used, so a screen‑reader user *inspects* it, not hears it. Note `role="log"` carries an
+  **implicit `aria-live="polite"`**; the explicit `aria-live="off"` override *should* win but **verify
+  on a real screen reader** — if any AT ignores it you're back to the narrating log this exists to
+  prevent, in which case use `role="region"` with an accessible name and no live semantics at all.
   Verdict‑stream rows are a plain list; each row's state is available **on focus**, not narrated.
   Toasts use `aria-live` but don't steal focus.
 - Forms: visible labels (never placeholder‑only), inline validation on blur, error below field + a
