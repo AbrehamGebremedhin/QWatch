@@ -200,6 +200,14 @@ animation shares one rhythm (`motion-consistency`): enter 220ms ease‑out, exit
 Restraint: **1–2 animated elements per view.** The signal is the only ambient motion; everything
 else is discrete cause→effect. No input is ever blocked by animation.
 
+> **The run‑row → run‑detail shared‑element is not free.** Across an App Router navigation the source
+> row unmounts, so `layoutId` has nothing to interpolate against. It needs either Next **View
+> Transitions** (verify it's out of experimental in the pinned Next version before committing) or an
+> **intercepting route** that renders the detail as an overlay so the tree persists — which changes how
+> `/app/runs/[id]` is structured (it must work as *both* a modal and a deep‑linkable full page, §4). **A
+> phase‑1 routing decision (§12), not a phase‑3 surprise.** Fallback if neither is clean: a plain
+> directional crossfade — the panel still lands, just without the morph.
+
 ---
 
 ## 4. Information architecture & routing
@@ -281,14 +289,22 @@ Three tabs (`Tabs`):
 │ LOG  ~~ [1/12] login-works: PASS … (live tail, aria-live)     │
 └──────────────────────────────────────────────────────────────┘
 ```
-Left **verdict stream** is the spine; selecting a test docks its **evidence** on the right (like a
-scope readout). Header carries status + **cost meter** (`Progress`). The engine's `report.html`
-(`GET /runs/{id}/report`) is **untrusted HTML built from the user's app** (DOM snippets, console,
-network, titles) — so it is **never** embedded from the session origin. It's served from a **separate
-registrable domain via signed URL, no cookie** (§8.3), and framed with `sandbox` (without
-`allow-same-origin`) as defense in depth. **Live log** tails via `GET /runs/{id}/log?since=` polling
-(hosted runs; local runs get the whole log on completion — §8.2), announced with `aria-live="polite"`.
-Reduced‑motion: results appear without the stream animation; the signal is static.
+Left **verdict stream** is the spine — driven by `GET /runs/{id}`'s `cases[]` (§8.3), *which does not
+exist yet*; without it this panel is a completed‑run viewer, not a live instrument. Selecting a test
+docks its **evidence** on the right (like a scope readout). Header carries status + **cost meter**
+(`Progress`). The engine's `report.html` (`GET /runs/{id}/report`) is **untrusted HTML built from the
+user's app** — served from a **separate registrable domain via signed URL, no cookie** (§8.11) and
+framed with `sandbox` (without `allow-same-origin`) as defense in depth. **Live log** tails via
+`GET /runs/{id}/log?since=` polling, announced with `aria-live="polite"`. Reduced‑motion: results
+appear without the stream animation; the signal is static.
+
+**Local‑run state (a distinct view, not the hosted panel with empty regions).** A local run has no
+live cases, cost, or log — everything arrives on the agent's upload at completion (§8.2). Likely the
+*majority early case* (localhost dev server, before a deployed staging URL — §5.4 treats local and
+hosted as peers). So a local run in progress renders a **purposeful** state: *"Running on your
+machine. Results appear when the run finishes,"* with elapsed time, the live signal (honest — it *is*
+live), and **Cancel**; then it transitions to the full panel on completion. The alternative — make the
+agent stream cases/log as it runs — is a real parity‑vs‑scope decision, in §12, not phase 3.
 
 ### 5.7 Runners `/app/runners`  → `POST /agent/tokens`
 For **local** projects. Mint a token (`POST /agent/tokens`, shown once, copy‑to‑clipboard) and show
@@ -321,7 +337,9 @@ scroll‑area, separator, avatar, alert, collapsible, hover‑card.
 **Custom (the identity — not shadcn defaults):**
 `SignalTrace` (the signature) · `VerdictChip` (mono, status‑tinted, icon+label) · `RunStreamRow` ·
 `EvidencePanel` · `CostMeter` · `LogTail` (virtualized, `aria-live`) · `AreaChannelToggle` ·
-`RepoStatusDot` · `CommandPalette` · `StatusTable` (dense, sortable, tabular‑nums).
+`RepoStatusDot` · `StatusTable` (dense, sortable, tabular‑nums).
+
+**Deferred (built late, §11.6 — not from this list early):** `CommandPalette` (⌘K).
 
 ---
 
@@ -338,9 +356,10 @@ own infra bill), so the numbers are specced here, not left to build:
 - **Dashboard liveness is a single aggregate poll, never per‑repo fan‑out.** Ten running repos must
   not become ten `GET /runs/{id}` calls per tick (~300 req/min from one idle tab). The dashboard
   polls **one** `GET /runs?status=running` (§8, new + blocking) and maps results onto rows.
-- **Run detail** polls `GET /runs/{id}` for status/cost and `GET /runs/{id}/log?since=<cursor>` for
-  *incremental* log (§8, new + blocking — see the truncation caveat there). It never re‑downloads
-  the whole log.
+- **Run detail** polls `GET /runs/{id}` for status/cost **and its `cases[]` per‑case progress** (§8.3
+  — the verdict‑stream's data source, which doesn't exist yet) and `GET /runs/{id}/log?since=` for
+  incremental log (§8.2). It never re‑downloads the whole log. *For a local run none of these three
+  stream* — see §5.6's local‑run state.
 - **Interval escalation** (a running run, `refetchInterval` as a function of elapsed): **2s** for the
   first 60s, **5s** to 5 min, **15s** after. Stop on any terminal status.
 - **`refetchIntervalInBackground: false`** + pause when `document.visibilityState === "hidden"`;
@@ -378,22 +397,18 @@ Some of these **block** the core loop — the "flag, don't build" framing in the
    `LogTail` renders a visible "— log gap —" rule — but full‑log‑to‑file is cheaper and kills the
    ambiguity.) **Hosted vs local:** only *hosted* runs stream (the worker tails stdout); a *local*
    run's log arrives whole on the agent's upload at completion, so incremental polling is hosted‑only.
+3. **Per‑case run progress — the verdict stream's data source.** §5.6's spine and §3's "results
+   stream" need *partial per‑case results mid‑run*: `{id, title, area, status, duration_ms}` per case,
+   growing as each finishes. **No endpoint serves this today** — `GET /runs/{id}` is run‑level,
+   `/report` is the completed artifact, `/log` is text. Add a `cases[]` array to `GET /runs/{id}`.
+   **Traced one level down** ("the worker already knows this" is optimistic): the engine writes
+   `results.json` only *at the end*, and the worker knows per‑case state only by parsing stdout — so
+   the clean source is an **engine change**: append each finished case to a run‑dir progress file
+   (JSONL) as it resolves; the hosted worker reads that partial file into `cases[]`. **Never** parse
+   verdicts from the log tail client‑side — that couples the panel's spine to `print()` formatting.
+   **Until this exists, §11.3 can't be built as specced** — the panel is a completed‑run viewer.
 
-**Blocking (security) — a direct consequence of the cookie‑domain decision (§8.4):**
-
-3. **Isolate report content from the session origin.** `report.html` is generated from the *user's
-   app* — DOM snippets, console, network, titles — i.e. **untrusted HTML**. Served from `api.qwatch.dev`
-   under a `Domain=.qwatch.dev` cookie and embedded in the dashboard (§5.6), any script surviving into
-   it executes in an origin that **shares the auth cookie** → session theft / authed API calls. (This
-   is why GitHub serves user content from `githubusercontent.com`.) **Serve reports from a separate
-   registrable domain** (e.g. `qwatch-usercontent.dev`) via short‑lived **signed URLs, no cookie**.
-   Fallback: iframe `sandbox` **without** `allow-same-origin` + `Content-Security-Policy: sandbox;
-   default-src 'none'` response header + `Content-Disposition` for "open full" — but that's one
-   forgotten attribute from wrong, and the separate domain stays correct when someone later adds "open
-   in new tab." **Applies to the current backend too** — it already serves this HTML under the session
-   cookie. This is a domain registration + a serving change, not a config tweak.
-
-**Session / hosting (the §12 hosting decision, corrected):**
+**Session / hosting (the §12 hosting decision):**
 
 4. **`SameSite` was conflated with origin in the first draft.** `SameSite` is scoped to the
    registrable domain (eTLD+1), *not* the origin. `app.qwatch.dev` → `api.qwatch.dev` is cross‑*origin*
@@ -420,15 +435,29 @@ Some of these **block** the core loop — the "flag, don't build" framing in the
 
 **For failure states (§9.5):**
 
-8. **Cancel a run** — `POST /runs/{id}/cancel`. None exists today (only the watchdog timeout). Give it
-   its **own terminal status `cancelled`** (not `failed`), so intentional stops don't pollute failure
-   counts; for a *local* run it's **best‑effort** — the job is marked and the agent's late upload
-   ignored, since the agent only notices on its next poll.
+8. **Cancel a run** — `POST /runs/{id}/cancel`. None exists today (only the watchdog timeout). Own
+   terminal status **`cancelled`** (not `failed`, so intentional stops don't pollute failure counts),
+   plus a transient **`cancelling`** while the stop propagates — a *local* run sits in `cancelling`
+   until the agent's next poll notices (best‑effort; the agent's late upload is then ignored). §9.5
+   needs that intermediate state, not a jump straight to `cancelled`.
 9. **Stale‑run reaper + agent lease** — a local job whose agent dies stays `running` forever
    (`reset_stale_jobs` only runs on restart). Needs `last_heartbeat` on claimed jobs + a periodic reaper
    that fails leases past a TTL, so §9.5's "agent disconnected" state is real, not a guess.
 10. **`installation.deleted` webhook** — mark an account's repos when the GitHub App is uninstalled, so
     §5.3 shows them disconnected instead of silently failing on the next run.
+
+**Backend hardening — its own ticket, NOT gated by the frontend schedule:**
+
+11. **Isolate report content from the session origin (defense‑in‑depth).** `report.html` is untrusted
+    user‑app HTML; embedding it from a cookie‑scoped origin is XSS→cookie access *in principle*. **But
+    the vector is narrow, confirmed against the code:** `GET /runs/{id}/report` is account‑scoped
+    (`get_job(jid, tenant["id"])`) and run ids are `uuid4` — a victim can't be induced to load an
+    *attacker's* report, so it collapses to shared‑account members or an authz regression. So it's
+    **defense‑in‑depth, not a live incident**: ship the fix (separate registrable domain + signed URLs,
+    no cookie; `sandbox` without `allow-same-origin` + `CSP: sandbox` as backup) with §5.6 in **phase
+    3**, and track it as a standalone backend ticket. *If* report access ever stops being account‑scoped
+    or ids become guessable, it's an incident and jumps the queue. (I over‑priced this as
+    phase‑1‑blocking last pass — corrected.)
 
 **Later:** SSE log stream (upgrade over polling, 6.D "later"); runners‑list endpoint (§5.7).
 
@@ -450,12 +479,12 @@ Some of these **block** the core loop — the "flag, don't build" framing in the
 
 A tool whose value is *reporting failures* cannot handle its own worse than it handles the user's
 app. Every state below appears in week one; each names what the UI renders and the backend gap it
-implies (see §8.3, §8.5, §8.8–§8.10).
+implies (see §8.5, §8.8–§8.11).
 
 | Situation | UI behavior | Backend need |
 |-----------|-------------|--------------|
 | **Run exceeds cost cap mid‑flight** | resolves to **done (partial)** — "N cases skipped, cost cap" (a real verdict outcome; §2.1 skip treatment) | already exists engine‑side |
-| **User cancels a running run** | **Cancel** control while running → **cancelled** — its own terminal state, not a failure | **cancel endpoint + `cancelled` status** (§8.8) |
+| **User cancels a running run** | **Cancel** → **cancelling** (transient) → **cancelled** — its own terminal state, not a failure; local runs linger in *cancelling* until the agent's next poll | **cancel endpoint + `cancelling`/`cancelled` status** (§8.8) |
 | **Local runner disconnects mid‑run** | after the lease TTL the run flips to **failed — "runner disconnected"**, not a permanent *running* | **lease + reaper** (§8.9) — UI can't infer this alone |
 | **GitHub App uninstalled / access revoked** | affected repo rows render **disconnected** with a *Reconnect* CTA; runs still readable | **`installation.deleted` webhook** (§8.10) |
 | **Monthly‑run limit hit on "Run now"** | 429 → inline *"Plan limit reached"* on the button with an **Upgrade** link (mirrors §5.8's 403 pattern) | already returns 429 |
@@ -484,12 +513,15 @@ Lazy order — each step is usable and demoable:
    The checkpoint renders real data, not a shell. **Build §5.3's runs table here at 1024px with real
    repo names + commit SHAs — it settles the type question (§2.2).** *No `SignalTrace` yet* (nothing is
    live to animate — building it blind means re‑tuning in phase 2/3); no ⌘K, no theme toggle.
-   *(Backend: §8.4 cookie/CORS alongside; §8.3 report isolation before any report embed.)*
+   *(Backend: §8.4 cookie/CORS alongside. Also decide the run‑detail routing architecture now (§3
+   shared‑element: View Transitions vs intercepting route) — it shapes `/app/runs/[id]`.)*
 2. **Core loop** — Connect repo → Repo settings + **Plan & areas toggles** (the headline feature) →
    the aggregate running‑runs poll (§8.1) lighting up the dashboard. **`SignalTrace` lands here**,
    tuned against real run states.
-3. **Run detail** — the signature instrument panel + live log polling (§8.2 cursor) + shared‑element
-   transition + the §9.5 failure states for a run.
+3. **Run detail** — the signature instrument panel, **gated on §8.3 `cases[]`** (no per‑case data =
+   no verdict stream, only a completed‑run viewer) + live log polling (§8.2) + the shared‑element
+   transition (architecture chosen in phase 1) + report embed & its isolation (§8.11) + the §5.6
+   local‑run state + the §9.5 failure states for a run.
 4. **Channels · Billing · Runners.**
 5. **Marketing/landing** (coded or Framer).
 6. **Polish + deferred chrome** — ⌘K palette, theme toggle, motion orchestration, empty/error states
@@ -502,13 +534,19 @@ Lazy order — each step is usable and demoable:
   choice is **one apex with a subdomain split** (`app.` + `api.qwatch.dev` — recommended, cheap,
   `SameSite=Lax`) vs. a **different registrable domain** (`*.vercel.app` — avoid; needs `SameSite=None`
   and fights Safari ITP). Recommended: subdomain split — **plus a second registrable domain for user
-  report content** (§8.3), which the split makes *mandatory*, not optional.
-- **Report content isolation (§8.3):** separate registrable domain + signed URLs (recommended,
+  report content** (§8.11), which the split makes *mandatory*, not optional.
+- **Report content isolation (§8.11):** separate registrable domain + signed URLs (recommended,
   correct‑under‑evolution) vs. sandboxed same‑domain iframe (cheaper, one attribute from wrong). A
-  domain purchase + serving change — decide before §5.6.
+  domain purchase + serving change; **phase 3** (defense‑in‑depth, per §8.11's scoping check).
 - **Log storage (§8.2): recommended = full‑log‑file per run** (DB column kept as the tail for list
   views). Barely open — §7's visibility‑pause makes a cursor over the truncated tail unsafe; the only
   alternative is the explicit `gap` response, which is strictly more client code. Pick before §5.6.
+- **Local‑run parity (§5.6, §8.2):** ship the distinct *"runs on your machine"* completion‑only state
+  (cheap, honest, phase 3), or make the **agent stream** cases + log as it runs (first‑class local runs,
+  more work). Given local is likely the majority early case, this is a real product call, not a detail.
+- **Run‑detail routing (§3):** Next **View Transitions** vs an **intercepting‑route overlay** for the
+  shared‑element morph — decided in **phase 1** because it dictates how `/app/runs/[id]` is built
+  (modal *and* deep‑linkable page).
 
 The type question (§2.2) is **not** an open preference — it's resolved by the "who authored the
 string" rule and validated empirically by building §5.3's table first (§11.1).
