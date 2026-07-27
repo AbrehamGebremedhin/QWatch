@@ -360,6 +360,11 @@ async def agent_result(jid: str, request: Request, error: str = "", tenant=Depen
     job = db.get_job(jid, tenant["id"])  # tenant-scoped
     if not job:
         raise HTTPException(404, "job not found")
+    if job["status"] in ("cancelling", "cancelled"):
+        # cancelled while the agent was still working: its late upload is ignored, and this is
+        # where a local run's transient 'cancelling' finally resolves (§8.8)
+        db.update_job(jid, status="cancelled", finished=time.time())
+        return {"ok": True, "cancelled": True}
     if error:
         db.update_job(jid, status="failed", error=error[:500], finished=time.time())
         return {"ok": True}
@@ -489,21 +494,78 @@ def list_runs(repo_id: str = "", status: str = "", limit: int = 50, offset: int 
     return {"runs": [{k: j[k] for k in PUBLIC_JOB_FIELDS} for j in jobs]}
 
 
+def _has_report(job):
+    return bool(job["run_dir"]) and (Path(job["run_dir"]) / "report.html").exists()
+
+
 @app.get("/runs/{jid}")
 def get_run(jid: str, tenant=Depends(auth)):
     job = db.get_job(jid, tenant["id"])  # tenant-scoped: no cross-tenant reads
     if not job:
         raise HTTPException(404, "run not found")
-    return {k: job[k] for k in PUBLIC_JOB_FIELDS}
+    repo = db.get_repo(job["repo_id"]) if job["repo_id"] else None
+    # has_report costs a stat() and execution costs a repo read: detail-only, because the list and
+    # the aggregate poll must not pay either per row. has_report stops the evidence panel from
+    # framing a 404, and execution is what tells a blank local run apart from a stalled hosted one.
+    return {**{k: job[k] for k in PUBLIC_JOB_FIELDS},
+            "has_report": _has_report(job),
+            "execution": repo["execution"] if repo else "hosted"}
+
+
+MAX_LOG_CHUNK = 512_000  # bytes per response; a first poll on a huge log must not ship all of it
 
 
 @app.get("/runs/{jid}/log")
-def get_run_log(jid: str, tenant=Depends(auth)):
-    """Streamed engine output so far — poll this alongside status for live progress."""
+def get_run_log(jid: str, since: int = 0, tenant=Depends(auth)):
+    """Incremental engine output (§8.2). `since` is a byte offset into the run's full log file;
+    the response carries only what is new plus the next cursor, so a live tail never re-downloads
+    the log. `gap: true` means the client's cursor could not be honoured and the returned text
+    starts later than it asked — the log tail renders a visible break rather than pretending."""
     job = db.get_job(jid, tenant["id"])
     if not job:
         raise HTTPException(404, "run not found")
-    return {"status": job["status"], "log": job["log"] or ""}
+    path = worker.run_log_path(tenant["id"], jid)
+    if not path.exists():
+        # runs from before the log file existed, and local runs before their agent uploads:
+        # the DB tail is all there is, and it has no meaningful cursor
+        return {"status": job["status"], "log": job["log"] or "", "cursor": 0}
+
+    size = path.stat().st_size
+    start = max(0, min(since, size))
+    gap = since > size  # the file shrank/was replaced — the cursor is meaningless now
+    if gap:
+        start = 0
+    if size - start > MAX_LOG_CHUNK:
+        start, gap = size - MAX_LOG_CHUNK, True
+    with path.open("rb") as f:
+        f.seek(start)
+        chunk = f.read()
+    if gap and start:  # don't hand back half a first line
+        nl = chunk.find(b"\n")
+        if nl != -1:
+            start, chunk = start + nl + 1, chunk[nl + 1:]
+    return {"status": job["status"], "log": chunk.decode("utf-8", "replace"),
+            "cursor": size, "gap": gap}
+
+
+@app.post("/runs/{jid}/cancel")
+def cancel_run(jid: str, tenant=Depends(auth)):
+    """Stop a run on purpose (§8.8). `cancelled` is its own terminal status, NOT `failed`, so
+    intentional stops never pollute failure counts. The transient `cancelling` exists because the
+    stop is not instant: a hosted run's process is killed here, a local run's agent only finds
+    out on its next poll (and the reaper times the lease out if it never does)."""
+    job = db.get_job(jid, tenant["id"])
+    if not job:
+        raise HTTPException(404, "run not found")
+    if job["status"] not in ("queued", "running"):
+        raise HTTPException(409, f"run is already {job['status']}")
+    db.update_job(jid, status="cancelling")
+    if worker.cancel(jid):
+        return {"status": "cancelling"}   # the worker thread flips it to cancelled as it unwinds
+    if job["status"] == "queued":
+        db.update_job(jid, status="cancelled", finished=time.time())
+        return {"status": "cancelled"}    # never started; nothing to unwind
+    return {"status": "cancelling"}
 
 
 @app.get("/runs/{jid}/report")

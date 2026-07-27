@@ -178,8 +178,12 @@ def jobs_this_month(tenant_id):
 
 
 def reset_stale_jobs():
-    """On startup, fail jobs left mid-flight by a crash so they don't hang as 'running' forever."""
+    """On startup, fail jobs left mid-flight by a crash so they don't hang as 'running' forever.
+    A job that was mid-cancel resolves to 'cancelled' — the user's intent still stands, and it
+    must not land in the failure counts."""
     with connect() as c:
+        c.execute("update jobs set status='cancelled', finished=? where status='cancelling'",
+                  (time.time(),))
         c.execute("update jobs set status='failed', error='interrupted by restart' "
                   "where status in ('queued','running')")
 

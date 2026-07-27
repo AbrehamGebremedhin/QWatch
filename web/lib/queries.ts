@@ -2,8 +2,8 @@
 
 import { useEffect } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { api, patch, post } from "@/lib/api";
-import type { Account, Repo, RepoPlan, Run } from "@/lib/types";
+import { NOT_MODIFIED, api, getWithEtag, patch, post } from "@/lib/api";
+import { isTerminal, type Account, type LogChunk, type Repo, type RepoPlan, type Run } from "@/lib/types";
 
 export const keys = {
   account: ["account"] as const,
@@ -137,3 +137,84 @@ export function useRunNow() {
 }
 
 export { areaSet, encodeAreas } from "@/lib/areas";
+
+// -- run detail (§7's polling contract) --------------------------------------
+
+/** §7 interval escalation: a fresh run is worth 2s, an hour-old one is not. */
+export function pollInterval(createdEpoch: number) {
+  const elapsed = Date.now() / 1000 - createdEpoch;
+  if (elapsed < 60) return 2_000;
+  if (elapsed < 300) return 5_000;
+  return 15_000;
+}
+
+// Transport state, not app state: the validator for each run's last-seen payload.
+const etags = new Map<string, string>();
+
+/**
+ * The run panel's spine. Polls `GET /runs/{id}` — status, cost and `cases[]` — under
+ * `If-None-Match`, so a tick where nothing moved costs a 304 with no body.
+ */
+export function useRun(id: string) {
+  const qc = useQueryClient();
+  return useQuery({
+    queryKey: keys.run(id),
+    queryFn: async () => {
+      const previous = qc.getQueryData<Run>(keys.run(id));
+      const { data, etag } = await getWithEtag<Run>(`/runs/${id}`, etags.get(id));
+      if (etag) etags.set(id, etag);
+      if (data !== NOT_MODIFIED) return data;
+      // A 304 has an EMPTY body — .json() on it throws. Hand back what we already had and let
+      // the interval keep ticking; without this the panel blanks every other poll.
+      if (previous) return previous;
+      // validator with nothing behind it (cache evicted): drop it and ask for the body
+      etags.delete(id);
+      return api<Run>(`/runs/${id}`);
+    },
+    refetchInterval: (query) => {
+      const run = query.state.data;
+      return !run || isTerminal(run.status) ? false : pollInterval(run.created);
+    },
+    staleTime: 0,
+  });
+}
+
+type LogState = { text: string; cursor: number; gap: boolean };
+
+/**
+ * §8.2 — an append-only tail over a byte cursor: each poll returns only what is new, so the log
+ * is never re-downloaded. A `gap` response replaces rather than concatenates, because the server
+ * is telling us the text does not join up.
+ */
+export function useRunLog(runId: string, live: boolean, createdEpoch: number | undefined) {
+  const qc = useQueryClient();
+  const key = ["run-log", runId] as const;
+  return useQuery({
+    queryKey: key,
+    queryFn: async (): Promise<LogState> => {
+      const previous = qc.getQueryData<LogState>(key);
+      const chunk = await api<LogChunk>(`/runs/${runId}/log?since=${previous?.cursor ?? 0}`);
+      return {
+        text: chunk.gap ? chunk.log : (previous?.text ?? "") + chunk.log,
+        cursor: chunk.cursor,
+        // sticky: text is still missing above, whatever later polls look like
+        gap: !!chunk.gap || !!previous?.gap,
+      };
+    },
+    refetchInterval: live && createdEpoch ? pollInterval(createdEpoch) : false,
+    staleTime: 0,
+  });
+}
+
+export function useCancelRun(runId: string) {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: () => post<{ status: string }>(`/runs/${runId}/cancel`),
+    onSuccess: () => {
+      etags.delete(runId); // the payload definitely changed; don't revalidate against a stale tag
+      qc.invalidateQueries({ queryKey: keys.run(runId) });
+      qc.invalidateQueries({ queryKey: keys.runs });
+      qc.invalidateQueries({ queryKey: keys.running });
+    },
+  });
+}

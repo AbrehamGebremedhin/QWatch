@@ -18,6 +18,10 @@ export type Run = {
   repo_id?: string | null;
   /** §8.3 — per-case progress; run detail only, never on the list or aggregate poll. */
   cases?: RunCase[];
+  /** detail only — so the evidence panel never frames a 404 (§9.5). */
+  has_report?: boolean;
+  /** detail only — distinguishes a blank local run from a stalled hosted one (§5.6). */
+  execution?: Execution;
 };
 
 export type RunCase = {

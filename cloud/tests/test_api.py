@@ -498,3 +498,114 @@ def test_github_repo_list_failure_does_not_leak_internals(client, tenant, monkey
     monkeypatch.setattr(github, "list_repos", boom)
     r = client.get("/github/repos", headers=headers)
     assert r.status_code == 502 and "PEM" not in r.json()["detail"]
+
+
+# -- §8.2 incremental log over a byte cursor ----------------------------------
+
+def _write_run_log(tid, jid, text):
+    p = worker.run_log_path(tid, jid)
+    p.parent.mkdir(parents=True, exist_ok=True)
+    p.write_bytes(text.encode("utf-8"))  # bytes, so Windows doesn't insert \r and shift offsets
+    return p
+
+
+def test_log_cursor_returns_only_new_lines(client, tenant):
+    tid, _, headers = tenant
+    jid = db.create_job(tid, "o/a", "https://a.test")
+    db.update_job(jid, status="running")
+    _write_run_log(tid, jid, "[1/3] a: PASS\n[2/3] b: PASS\n")
+
+    first = client.get(f"/runs/{jid}/log", headers=headers).json()
+    assert first["log"].startswith("[1/3]") and first["cursor"] > 0 and not first.get("gap")
+
+    # nothing new yet: an empty body at the same cursor, not the whole log again
+    same = client.get(f"/runs/{jid}/log?since={first['cursor']}", headers=headers).json()
+    assert same["log"] == "" and same["cursor"] == first["cursor"]
+
+    _write_run_log(tid, jid, "[1/3] a: PASS\n[2/3] b: PASS\n[3/3] c: FAIL\n")
+    nxt = client.get(f"/runs/{jid}/log?since={first['cursor']}", headers=headers).json()
+    assert nxt["log"] == "[3/3] c: FAIL\n"
+
+
+def test_log_reports_a_gap_when_the_cursor_cannot_be_honoured(client, tenant):
+    tid, _, headers = tenant
+    jid = db.create_job(tid, "o/a", "https://a.test")
+    _write_run_log(tid, jid, "short\n")
+    # a cursor past the end means the file was replaced — say so instead of splicing silently
+    body = client.get(f"/runs/{jid}/log?since=99999", headers=headers).json()
+    assert body["gap"] is True and body["log"] == "short\n"
+
+
+def test_log_caps_a_huge_first_read_and_flags_it(client, tenant):
+    tid, _, headers = tenant
+    jid = db.create_job(tid, "o/a", "https://a.test")
+    line = "x" * 99 + "\n"
+    _write_run_log(tid, jid, line * ((api.MAX_LOG_CHUNK // 100) + 50))
+    body = client.get(f"/runs/{jid}/log", headers=headers).json()
+    assert body["gap"] is True
+    assert len(body["log"]) <= api.MAX_LOG_CHUNK
+    assert body["log"].startswith("x")     # aligned to a line start, not mid-line
+
+
+def test_log_falls_back_to_the_db_tail_when_no_file_exists(client, tenant):
+    tid, _, headers = tenant
+    jid = db.create_job(tid, "o/a", "https://a.test")
+    db.update_job(jid, status="running", log="tail only")
+    body = client.get(f"/runs/{jid}/log", headers=headers).json()
+    assert body["log"] == "tail only" and body["cursor"] == 0
+
+
+# -- §8.8 cancel is its own terminal status, not a failure --------------------
+
+def test_cancel_a_queued_run_goes_straight_to_cancelled(client, tenant):
+    tid, _, headers = tenant
+    jid = db.create_job(tid, "o/a", "https://a.test")
+    assert client.post(f"/runs/{jid}/cancel", headers=headers).json()["status"] == "cancelled"
+    job = db.get_job(jid)
+    assert job["status"] == "cancelled" and job["finished"] and not job["error"]
+
+
+def test_cancel_a_running_local_run_lingers_in_cancelling(client, tenant):
+    tid, _, headers = tenant
+    rid = db.create_repo(tid, "o/local", "http://localhost:3000", execution="local")
+    jid = db.create_job(tid, "o/local", "http://localhost:3000", repo_id=rid)
+    db.update_job(jid, status="running")
+    assert client.post(f"/runs/{jid}/cancel", headers=headers).json()["status"] == "cancelling"
+    assert db.get_job(jid)["status"] == "cancelling"
+
+    # the agent's late upload is discarded, and THAT is where cancelling resolves
+    r = client.post(f"/agent/jobs/{jid}/result", content=b"", headers=headers)
+    assert r.json()["cancelled"] is True and db.get_job(jid)["status"] == "cancelled"
+
+
+def test_cancel_kills_a_hosted_process(client, tenant, monkeypatch):
+    tid, _, headers = tenant
+    jid = db.create_job(tid, "o/a", "https://a.test")
+    db.update_job(jid, status="running")
+    killed = []
+    monkeypatch.setitem(worker._running, jid, type("P", (), {"kill": lambda s: killed.append(1)})())
+    assert client.post(f"/runs/{jid}/cancel", headers=headers).json()["status"] == "cancelling"
+    assert killed == [1]
+
+
+def test_cancel_refuses_a_finished_run(client, tenant):
+    tid, _, headers = tenant
+    jid = db.create_job(tid, "o/a", "https://a.test")
+    db.update_job(jid, status="done")
+    assert client.post(f"/runs/{jid}/cancel", headers=headers).status_code == 409
+
+
+def test_restart_resolves_cancelling_to_cancelled_not_failed(client, tenant):
+    tid, _, _ = tenant
+    jid = db.create_job(tid, "o/a", "https://a.test")
+    db.update_job(jid, status="cancelling")
+    db.reset_stale_jobs()
+    assert db.get_job(jid)["status"] == "cancelled"
+
+
+def test_run_detail_reports_report_availability_and_execution(client, tenant):
+    tid, _, headers = tenant
+    rid = db.create_repo(tid, "o/local", "http://localhost:3000", execution="local")
+    jid = db.create_job(tid, "o/local", "http://localhost:3000", repo_id=rid)
+    body = client.get(f"/runs/{jid}", headers=headers).json()
+    assert body["has_report"] is False and body["execution"] == "local"

@@ -14,15 +14,36 @@ import threading
 import time
 from pathlib import Path
 
-LOG_TAIL = 20000  # keep the last N chars of streamed engine output in jobs.log
+LOG_TAIL = 20000     # jobs.log keeps only the last N chars — a tail for LIST views
+DB_TAIL_EVERY = 2.0  # seconds; the full log lives in a file, so don't write the DB per line
 
 from . import channels, config, db, github, security, tiers
 
 _q = queue.Queue()
 
+# jid -> Popen, so a cancel request can actually stop the run it names. ponytail: in-process dict,
+# same lifetime as the in-process queue above; a broker moves both at once.
+_running = {}
+
 
 def enqueue(job_id):
     _q.put(job_id)
+
+
+def run_log_path(tenant_id, jid):
+    """The full, untruncated log for a run (§8.2). A cursor over the DB tail is unsafe — a
+    backgrounded dashboard resumes at a line that has since scrolled out of it."""
+    return config.storage_root() / tenant_id / jid / "run.log"
+
+
+def cancel(jid):
+    """Best effort: kill a hosted run's engine process. A local run has no process here — it sits
+    in 'cancelling' until its agent notices or the reaper times its lease out."""
+    proc = _running.get(jid)
+    if proc:
+        proc.kill()
+        return True
+    return False
 
 
 def start_worker():
@@ -106,28 +127,48 @@ def _subprocess_env(tenant, extra=None):
     return env
 
 
-def _run_streaming(jid, args, workdir, env, timeout):
-    """Run an engine subcommand, streaming its output into jobs.log line by line so the
-    dashboard can poll live progress mid-run. stderr is merged in (avoids a pipe deadlock and
-    keeps the error tail); a watchdog kills a job that overruns the timeout. Returns (rc, out)."""
+def _run_streaming(jid, args, workdir, env, timeout, tenant_id):
+    """Run an engine subcommand, appending its output to the run's full log FILE line by line so
+    the dashboard can tail it with a byte cursor (§8.2). jobs.log keeps a truncated tail for list
+    views, refreshed on a timer rather than per line. stderr is merged in (avoids a pipe deadlock
+    and keeps the error tail); a watchdog kills a job that overruns the timeout.
+    Returns (rc, out)."""
+    logf = run_log_path(tenant_id, jid)
+    logf.parent.mkdir(parents=True, exist_ok=True)
     proc = subprocess.Popen(["qwatch", *args], cwd=workdir, env=env, text=True,
                             stdout=subprocess.PIPE, stderr=subprocess.STDOUT, bufsize=1)
+    _running[jid] = proc
     killer = threading.Timer(timeout, proc.kill)
     killer.start()
-    lines = []
+    lines, last_db = [], 0.0
     try:
-        for line in proc.stdout:
-            lines.append(line)
-            db.update_job(jid, log="".join(lines)[-LOG_TAIL:])
+        # newline-terminated writes + a flush per line: the reader's EOF is always a line (and
+        # therefore a character) boundary, so a chunked read can't split a UTF-8 sequence
+        # newline="" so Windows doesn't rewrite \n to \r\n: the file has to be the engine's own
+        # bytes, or the dashboard renders stray carriage returns
+        with logf.open("a", encoding="utf-8", errors="replace", newline="") as f:
+            for line in proc.stdout:
+                lines.append(line)
+                f.write(line)
+                f.flush()
+                if time.time() - last_db >= DB_TAIL_EVERY:
+                    db.update_job(jid, log="".join(lines)[-LOG_TAIL:])
+                    last_db = time.time()
         proc.wait()
     finally:
         killer.cancel()
+        _running.pop(jid, None)
+    db.update_job(jid, log="".join(lines)[-LOG_TAIL:])  # final tail, whatever the timer did
     return proc.returncode, "".join(lines)
 
 
 def execute_job(jid):
     job = db.get_job(jid)
     if not job:
+        return
+    if job["status"] in ("cancelling", "cancelled"):
+        # cancelled while it sat in the queue — never start it
+        db.update_job(jid, status="cancelled", finished=time.time())
         return
     tenant = db.get_tenant(job["tenant_id"])
     repo = db.get_repo(job["repo_id"]) if job.get("repo_id") else None
@@ -161,9 +202,15 @@ def execute_job(jid):
             _persist_plan(workdir, job["repo_id"], job.get("commit_sha"))
 
     # exit 0 = all pass, 1 = some tests failed — both are a completed job
-    rc, out = _run_streaming(jid, ("run",), workdir, env, config.job_timeout())
+    rc, out = _run_streaming(jid, ("run",), workdir, env, config.job_timeout(),
+                             job["tenant_id"])
     cost, run_dir = _collect(workdir)
     ok = rc in (0, 1)
+    # a cancel killed the process: that is an intentional stop, not a failure to count (§8.8)
+    if db.get_job(jid)["status"] == "cancelling":
+        db.update_job(jid, status="cancelled", cost=cost,
+                      run_dir=str(run_dir) if run_dir else None, finished=time.time())
+        return
     db.update_job(jid, status="done" if ok else "failed", cost=cost,
                   run_dir=str(run_dir) if run_dir else None,
                   error=None if ok else f"run errored: {out[-500:]}",

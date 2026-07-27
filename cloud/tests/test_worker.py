@@ -101,7 +101,7 @@ def test_configured_channels_flow_into_config_and_env(monkeypatch):
     monkeypatch.setattr(worker.subprocess, "run", _fake_plan([]))  # plan step
     captured = {}
 
-    def fake_stream(jid_, args, workdir, env, timeout):
+    def fake_stream(jid_, args, workdir, env, timeout, tenant_id=None):
         captured["env"] = env
         rd = Path(workdir) / ".qwatch" / "runs" / "20260101-000000"
         rd.mkdir(parents=True, exist_ok=True)
