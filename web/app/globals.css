@@ -1,0 +1,176 @@
+@import "tailwindcss";
+@import "tw-animate-css";
+@import "shadcn/tailwind.css";
+
+@custom-variant dark (&:is(.dark *));
+
+/* QWatch — "instrument left running" (docs/frontend-plan.md §2).
+   Status colors (pass/fail/flaky/skip) are quarantined to verdict + evidence contexts.
+   --signal is the brand accent: "this is being watched / this is live". Never a status. */
+
+@theme inline {
+  /* QWatch tokens, exposed as utilities: bg-ink, text-bone, border-hairline, text-signal, ... */
+  --color-ink: var(--ink);
+  --color-ink-raised: var(--ink-raised);
+  --color-ink-sunken: var(--ink-sunken);
+  --color-bone: var(--bone);
+  --color-bone-dim: var(--bone-dim);
+  --color-hairline: var(--hairline);
+  --color-signal: var(--signal);
+  --color-signal-deep: var(--signal-deep);
+  --color-pass: var(--pass);
+  --color-fail: var(--fail);
+  --color-flaky: var(--flaky);
+  --color-skip: var(--skip);
+
+  /* §2.2 — the boundary is who authored the string */
+  --font-mono: var(--font-jetbrains-mono), ui-monospace, monospace;
+  --font-display: var(--font-space-grotesk), system-ui, sans-serif;
+  --font-sans: var(--font-plex-sans), system-ui, sans-serif;
+  --font-heading: var(--font-space-grotesk), system-ui, sans-serif;
+
+  /* shadcn semantics, re-pointed at QWatch tokens (§2.3: re-themed, not stock) */
+  --color-background: var(--ink);
+  --color-foreground: var(--bone);
+  --color-card: var(--ink-raised);
+  --color-card-foreground: var(--bone);
+  --color-popover: var(--ink-raised);
+  --color-popover-foreground: var(--bone);
+  --color-primary: var(--primary);
+  --color-primary-foreground: var(--primary-foreground);
+  --color-secondary: var(--ink-raised);
+  --color-secondary-foreground: var(--bone);
+  --color-muted: var(--ink-raised);
+  --color-muted-foreground: var(--bone-dim);
+  --color-accent: var(--ink-raised);
+  --color-accent-foreground: var(--bone);
+  --color-destructive: var(--fail);
+  --color-border: var(--hairline);
+  --color-input: var(--hairline);
+  --color-ring: var(--signal);
+  --color-sidebar: var(--ink-raised);
+  --color-sidebar-foreground: var(--bone);
+  --color-sidebar-border: var(--hairline);
+
+  /* §2.3 — no drop shadows anywhere. Neutering the shadow scale at the token level beats
+     hunting `shadow-md` out of every shadcn primitive one at a time. */
+  --shadow-2xs: 0 0 #0000;
+  --shadow-xs: 0 0 #0000;
+  --shadow-sm: 0 0 #0000;
+  --shadow-md: 0 0 #0000;
+  --shadow-lg: 0 0 #0000;
+  --shadow-xl: 0 0 #0000;
+  --shadow-2xl: 0 0 #0000;
+
+  /* §2.3 — instruments have tight corners */
+  --radius-sm: 2px;
+  --radius-md: 3px;
+  --radius-lg: 3px;
+  --radius-xl: 4px;
+  --radius-2xl: 5px;
+  --radius-3xl: 6px;
+  --radius-4xl: 8px;
+}
+
+/* Light — "daylight bench" (§2.1). Designed as the pair, not an inversion. */
+:root {
+  --ink: #f4f2ec;
+  --ink-raised: #ffffff;
+  --ink-sunken: #ece9e0;
+  --bone: #14201f;
+  --bone-dim: #5a6b6a;
+  --hairline: #dad6cb;
+  --signal: #0e8fa7;
+  --signal-deep: #0b6e80;
+  --pass: #15803d;
+  --fail: #be123c;
+  --flaky: #b45309;
+  --skip: #64748b;
+  --primary: #14201f;
+  --primary-foreground: #f4f2ec;
+  --radius: 3px;
+}
+
+/* Dark — "night instrument" (primary; §2.1) */
+.dark {
+  --ink: #0c1418;
+  --ink-raised: #111c21;
+  --ink-sunken: #080f12;
+  --bone: #ece7dd;
+  --bone-dim: #8a9ba0;
+  --hairline: #22333a;
+  --signal: #29c6e6;
+  --signal-deep: #1490ad;
+  --pass: #4ade80;
+  --fail: #fb7185;
+  --flaky: #fbbf24;
+  --skip: #7c7f98;
+  /* primary button = achromatic key cap, so --signal stays reserved for "live" */
+  --primary: #ece7dd;
+  --primary-foreground: #0c1418;
+}
+
+@layer base {
+  * {
+    @apply border-border;
+  }
+  body {
+    @apply bg-ink text-bone font-sans;
+    font-size: 16px;
+    line-height: 1.5;
+  }
+  /* §2.3 — tabular figures globally on data, so columns don't jitter as runs tick */
+  table,
+  .tnum {
+    font-variant-numeric: tabular-nums;
+  }
+  /* §9 — focus visible everywhere: 2px signal ring */
+  :focus-visible {
+    outline: 2px solid var(--signal);
+    outline-offset: 1px;
+  }
+}
+
+@utility eyebrow {
+  font-family: var(--font-display);
+  font-size: 12px;
+  letter-spacing: 0.12em;
+  text-transform: uppercase;
+  color: var(--bone-dim);
+}
+
+/* §2.3 — a faint inner signal glow marks live / focused elements (no drop shadows) */
+@utility signal-glow {
+  box-shadow: inset 0 0 0 1px color-mix(in oklab, var(--signal) 30%, transparent);
+}
+
+/* §2.4 — the signature: a hairline that sweeps while something is watched */
+@keyframes qw-sweep {
+  0% {
+    transform: translateX(-100%);
+  }
+  100% {
+    transform: translateX(300%);
+  }
+}
+
+@keyframes qw-pulse {
+  0%,
+  100% {
+    opacity: 1;
+  }
+  50% {
+    opacity: 0.35;
+  }
+}
+
+/* §3 / §9 — reduced motion drops the sweep, keeps the meaning (a static dashed rule) */
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+  }
+}

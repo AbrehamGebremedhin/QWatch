@@ -105,11 +105,21 @@ def tenant_by_stripe_customer(customer_id):
     return dict(r) if r else None
 
 
-def list_jobs(tenant_id, limit=50):
+def list_jobs(tenant_id, limit=50, offset=0, repo_id=None, status=None):
+    """A tenant's runs, newest first. `status='running'` is the dashboard's single aggregate poll
+    (§8.1) — without it a live dashboard fans out to one request per running repo."""
+    q = "select * from jobs where tenant_id=?"
+    args = [tenant_id]
+    if repo_id:
+        q += " and repo_id=?"
+        args.append(repo_id)
+    if status:
+        q += " and status=?"
+        args.append(status)
+    q += " order by created desc limit ? offset ?"
+    args += [limit, offset]
     with connect() as c:
-        return [dict(r) for r in c.execute(
-            "select * from jobs where tenant_id=? order by created desc limit ?",
-            (tenant_id, limit))]
+        return [dict(r) for r in c.execute(q, args)]
 
 
 def set_api_key_hash(tenant_id, key_hash):

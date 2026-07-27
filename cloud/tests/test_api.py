@@ -392,3 +392,84 @@ def test_agent_result_blocks_zip_slip(client, tenant):
     r = client.post(f"/agent/jobs/{jid}/result", content=_zip_with({"../evil.txt": "pwned"}),
                     headers={**headers, "Content-Type": "application/zip"})
     assert r.status_code == 400
+
+
+# -- dashboard-facing additions (frontend plan §8.1, §8.5, §8.6) --------------
+
+def test_account_reports_tier_and_limits(client, tenant):
+    tid, _, headers = tenant
+    db.set_tier(tid, "pro")
+    a = client.get("/account", headers=headers).json()
+    assert a["tier"] == "pro" and a["limits"]["monthly_runs"] == tiers.get("pro")["monthly_runs"]
+    assert "telegram" in a["limits"]["channels"] and "markdown" not in a["limits"]["channels"]
+
+
+def test_runs_filter_by_status_and_repo(client, tenant):
+    tid, _, headers = tenant
+    a = db.create_repo(tid, "o/a", "https://a.test")
+    b = db.create_repo(tid, "o/b", "https://b.test")
+    running = db.create_job(tid, "o/a", "https://a.test", repo_id=a)
+    db.update_job(running, status="running")
+    db.update_job(db.create_job(tid, "o/b", "https://b.test", repo_id=b), status="done")
+
+    # the dashboard's single aggregate liveness poll: one request, only what is live
+    live = client.get("/runs?status=running", headers=headers).json()["runs"]
+    assert [r["id"] for r in live] == [running]
+    assert live[0]["repo_id"] == a          # so rows can be mapped without a name match
+    assert "cases" not in live[0]          # cases[] must never ride the cheap poll
+
+    assert len(client.get(f"/runs?repo_id={b}", headers=headers).json()["runs"]) == 1
+    assert len(client.get("/runs", headers=headers).json()["runs"]) == 2
+
+
+def test_repo_payload_hides_internal_ids(client, tenant):
+    tid, _, headers = tenant
+    db.create_repo(tid, "o/a", "https://a.test")
+    repo = client.get("/repos", headers=headers).json()["repos"][0]
+    assert "tenant_id" not in repo and "runner_id" not in repo and repo["full_name"] == "o/a"
+
+
+def test_safe_next_rejects_open_redirects():
+    assert api.safe_next("/app/runs/abc") == "/app/runs/abc"
+    for bad in ["https://evil.test", "//evil.test/app", "/\\evil.test", "app", "", None,
+                "/app\nSet-Cookie: x=1"]:
+        assert api.safe_next(bad) == ""
+
+
+def test_login_next_survives_the_oauth_round_trip(client, monkeypatch):
+    monkeypatch.setattr(github, "install_url", lambda state: f"https://github.test/i?state={state}")
+    monkeypatch.setattr(github, "exchange_code", lambda code: "tok")
+    monkeypatch.setattr(github, "github_user", lambda tok: {"login": "octo"})
+    monkeypatch.setenv("QWATCH_CLOUD_DASHBOARD_URL", "https://app.qwatch.test")
+
+    start = client.get("/auth/github?next=/app/runs/abc", follow_redirects=False)
+    state = client.cookies.get("qw_oauth_state")
+    done = client.get(f"/auth/github/callback?installation_id=42&code=c&state={state}",
+                      follow_redirects=False)
+    assert done.headers["location"] == "https://app.qwatch.test/app/runs/abc"
+    assert client.cookies.get("qw_session")
+    assert start.status_code == 307
+
+
+def test_login_next_off_origin_is_dropped(client, monkeypatch):
+    monkeypatch.setattr(github, "install_url", lambda state: f"https://github.test/i?state={state}")
+    monkeypatch.setenv("QWATCH_CLOUD_DASHBOARD_URL", "https://app.qwatch.test")
+    client.get("/auth/github?next=https://evil.test/steal", follow_redirects=False)
+    assert client.cookies.get("qw_oauth_next") is None
+    state = client.cookies.get("qw_oauth_state")
+    done = client.get(f"/auth/github/callback?installation_id=42&state={state}",
+                      follow_redirects=False)
+    assert done.headers["location"] == "https://app.qwatch.test"
+
+
+def test_logout_expires_the_session_cookie(client):
+    # asserted on the header, not the test client's jar: httpx's jar and Starlette's
+    # delete_cookie disagree about host-only domains, and the header IS the contract
+    setc = client.post("/auth/logout").headers["set-cookie"]
+    assert setc.startswith("qw_session=") and "Max-Age=0" in setc and "HttpOnly" in setc
+
+
+def test_cors_allows_the_dashboard_origin_with_credentials(client, monkeypatch):
+    r = client.get("/account", headers={"Origin": "http://localhost:3000"})
+    assert r.headers.get("access-control-allow-credentials") == "true"
+    assert r.headers.get("access-control-allow-origin") == "http://localhost:3000"

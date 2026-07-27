@@ -11,7 +11,8 @@ from contextlib import asynccontextmanager
 from pathlib import Path
 
 from fastapi import Cookie, Depends, FastAPI, Header, HTTPException, Request
-from fastapi.responses import FileResponse, RedirectResponse
+from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import FileResponse, JSONResponse, RedirectResponse
 from pydantic import BaseModel
 
 from . import channels as channels_mod
@@ -29,6 +30,40 @@ async def lifespan(app):
 
 
 app = FastAPI(title="QWatch Cloud", lifespan=lifespan)
+
+# The dashboard is served from a sibling origin (app.<apex> → api.<apex>): cross-origin but
+# same-site, so the Lax session cookie still rides along. Credentialed CORS forbids '*', hence
+# the explicit allowlist.
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=config.cors_origins(),
+    allow_credentials=True,
+    allow_methods=["GET", "POST", "PATCH", "DELETE", "OPTIONS"],
+    allow_headers=["Authorization", "Content-Type", "If-None-Match"],
+    expose_headers=["ETag"],
+)
+
+
+def _cookie_kwargs(**extra):
+    """Session/state cookies: httpOnly + Lax, Secure off only for local http dev, and scoped to
+    the apex when the dashboard lives on a sibling subdomain."""
+    kw = {"httponly": True, "samesite": "lax", "secure": config.cookie_secure(), **extra}
+    if config.cookie_domain():
+        kw["domain"] = config.cookie_domain()
+    return kw
+
+
+def safe_next(path):
+    """§8.5 — an unvalidated return URL on an OAuth callback is an open redirect. Relative
+    same-origin paths only: no scheme, no protocol-relative '//host', no control characters."""
+    if not path or not isinstance(path, str):
+        return ""
+    p = path.strip()
+    if not p.startswith("/") or p.startswith("//") or p.startswith("/\\"):
+        return ""
+    if any(ord(c) < 0x20 for c in p):
+        return ""
+    return p
 
 
 def auth(authorization: str = Header(None), qw_session: str = Cookie(None)):
@@ -48,17 +83,23 @@ def auth(authorization: str = Header(None), qw_session: str = Cookie(None)):
 # -- GitHub App login ---------------------------------------------------------
 
 @app.get("/auth/github")
-def github_login():
-    """Send the user to install/authorize the GitHub App; stash a CSRF state in a cookie."""
+def github_login(next: str = ""):
+    """Send the user to install/authorize the GitHub App; stash a CSRF state in a cookie. `next`
+    is the dashboard path to land on afterwards (§8.5) — it rides a short-lived cookie because
+    GitHub's install flow doesn't round-trip arbitrary params."""
     state = _secrets.token_urlsafe(16)
     resp = RedirectResponse(github.install_url(state))
-    resp.set_cookie("qw_oauth_state", state, httponly=True, samesite="lax", max_age=600)
+    resp.set_cookie("qw_oauth_state", state, max_age=600, **_cookie_kwargs())
+    dest = safe_next(next)
+    if dest:
+        resp.set_cookie("qw_oauth_next", dest, max_age=600, **_cookie_kwargs())
     return resp
 
 
 @app.get("/auth/github/callback")
 def github_callback(request: Request, code: str = "", installation_id: str = "",
-                    state: str = "", qw_oauth_state: str = Cookie(None)):
+                    state: str = "", qw_oauth_state: str = Cookie(None),
+                    qw_oauth_next: str = Cookie(None)):
     if not state or state != qw_oauth_state:
         raise HTTPException(400, "invalid oauth state")
     if not installation_id:
@@ -70,11 +111,44 @@ def github_callback(request: Request, code: str = "", installation_id: str = "",
         except Exception:
             login = ""  # identity is a nicety; the installation id is the real key
     tid = db.upsert_account_from_install(installation_id, login)
-    resp = RedirectResponse(config.dashboard_url())
-    resp.set_cookie("qw_session", security.sign_session(tid), httponly=True,
-                    samesite="lax", max_age=SESSION_TTL)
-    resp.delete_cookie("qw_oauth_state")
+    # re-validate the cookie value: it's client-supplied data, whatever put it there
+    resp = RedirectResponse(config.dashboard_url().rstrip("/") + safe_next(qw_oauth_next))
+    resp.set_cookie("qw_session", security.sign_session(tid), max_age=SESSION_TTL,
+                    **_cookie_kwargs())
+    resp.delete_cookie("qw_oauth_state", **_cookie_kwargs(httponly=True))
+    resp.delete_cookie("qw_oauth_next", **_cookie_kwargs(httponly=True))
     return resp
+
+
+@app.post("/auth/logout")
+def logout():
+    """Drop the session cookie. Nothing server-side to revoke — the cookie IS the session."""
+    resp = JSONResponse({"ok": True})
+    resp.delete_cookie("qw_session", **_cookie_kwargs())
+    return resp
+
+
+# -- account (header, billing, tier gating) -----------------------------------
+
+@app.get("/account")
+def get_account(tenant=Depends(auth)):
+    """Who the dashboard is logged in as, and what its plan allows (§8.6)."""
+    t = tiers.get(tenant.get("tier"))
+    return {
+        "id": tenant["id"],
+        "tier": tenant.get("tier") or tiers.DEFAULT_TIER,
+        "github_login": tenant.get("github_login"),
+        "subscribed": bool(tenant.get("stripe_customer_id")),
+        "runs_this_month": db.jobs_this_month(tenant["id"]),
+        "limits": {
+            "monthly_runs": t["monthly_runs"],
+            "max_cases": t["plan"]["max_cases"],
+            "cost_cap": t["cost_cap"],
+            "channels": [c for c in t["channels"] if c not in ("markdown", "html")],
+            "browsers": t["matrix"]["browsers"],
+            "viewports": t["matrix"]["viewports"],
+        },
+    }
 
 
 # -- repos: connect, configure, plan, run -------------------------------------
@@ -112,9 +186,18 @@ def installable_repos(tenant=Depends(auth)):
         raise HTTPException(502, f"could not list repos from GitHub: {e}")
 
 
+PUBLIC_REPO_FIELDS = ("id", "provider", "full_name", "target_url", "branches",
+                      "qa_on_commit", "enabled_areas", "execution", "created")
+
+
+def _public_repo(repo):
+    """Only the repo's own configuration — tenant_id and runner_id are internal."""
+    return {k: repo[k] for k in PUBLIC_REPO_FIELDS}
+
+
 @app.get("/repos")
 def list_repos(tenant=Depends(auth)):
-    return {"repos": db.list_repos(tenant["id"])}
+    return {"repos": [_public_repo(r) for r in db.list_repos(tenant["id"])]}
 
 
 @app.post("/repos")
@@ -125,7 +208,7 @@ def connect_repo(req: RepoConnect, tenant=Depends(auth)):
         _check_hosted_url(req.target_url)  # local URLs run on the user's machine — not our concern
     rid = db.create_repo(tenant["id"], req.full_name, req.target_url,
                          branches=req.branches, execution=req.execution)
-    return db.get_repo(rid)
+    return _public_repo(db.get_repo(rid))
 
 
 def _owned_repo(repo_id, tenant):
@@ -143,7 +226,7 @@ def configure_repo(repo_id: str, req: RepoUpdate, tenant=Depends(auth)):
         _check_hosted_url(fields["target_url"])
     if fields:
         db.update_repo(repo_id, **fields)
-    return db.get_repo(repo_id)
+    return _public_repo(db.get_repo(repo_id))
 
 
 @app.get("/repos/{repo_id}/plan")
@@ -383,12 +466,19 @@ def create_run(req: RunRequest, tenant=Depends(auth)):
     return {"id": jid, "status": "queued"}
 
 
-PUBLIC_JOB_FIELDS = ("id", "status", "cost", "error", "created", "finished", "repo", "commit_sha")
+PUBLIC_JOB_FIELDS = ("id", "status", "cost", "error", "created", "finished", "repo",
+                     "commit_sha", "repo_id")
 
 
 @app.get("/runs")
-def list_runs(tenant=Depends(auth)):
-    return {"runs": [{k: j[k] for k in PUBLIC_JOB_FIELDS} for j in db.list_jobs(tenant["id"])]}
+def list_runs(repo_id: str = "", status: str = "", limit: int = 50, offset: int = 0,
+              tenant=Depends(auth)):
+    """The runs list, filterable. `?status=running` is the dashboard's ONE aggregate liveness poll
+    (§8.1). Per-case detail (`cases[]`) deliberately never rides this response — it would make the
+    cheapest poll in the app the heaviest request."""
+    jobs = db.list_jobs(tenant["id"], limit=min(max(limit, 1), 200), offset=max(offset, 0),
+                        repo_id=repo_id or None, status=status or None)
+    return {"runs": [{k: j[k] for k in PUBLIC_JOB_FIELDS} for j in jobs]}
 
 
 @app.get("/runs/{jid}")

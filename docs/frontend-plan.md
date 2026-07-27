@@ -1,8 +1,11 @@
 # QWatch Frontend Plan
 
-A design + build plan for the QWatch dashboard. **Plan only — no frontend code is written yet.**
+A design + build plan for the QWatch dashboard, now **in build** under [`web/`](../web).
 Stack: **Next.js (App Router) + TypeScript + Tailwind + shadcn/ui + Framer Motion**, talking to
 the Phase 6 FastAPI backend ([docs/platform.md](platform.md)).
+
+> **Build log.** §11's phases are committed one at a time; §12's open decisions are resolved in
+> §13 at the bottom as each phase reaches them.
 
 > Tooling note — "Framer": read as the React animation library, which is now the independent
 > **`motion`** package (motion.dev). `framer-motion` still installs as a legacy alias; new work
@@ -600,4 +603,48 @@ Lazy order — each step is usable and demoable:
 The type question (§2.2) is **not** an open preference — it's resolved by the "who authored the
 string" rule and validated empirically by building §5.3's table first (§11.1).
 
-Nothing here is built yet — this is the plan to build against.
+---
+
+## 13. Decisions taken (build log)
+
+### Phase 1 — foundation that renders real data ✅
+
+**The §2.2 type test, run for real.** §5.3's runs table was built first and screenshotted at
+390 / 1024 / 1440 with seeded data: three-to-five-segment repo names up to 38 chars and 7-char
+SHAs. Result at 1024px (224px rail → a 736px content well): **the boundary holds.** Mono data
+fits, the table's `scrollWidth === clientWidth` (no horizontal scroll), and only the single
+38-char `owner/name` clips. Per the plan's own rule that is a **column-set limit, not a font
+one** — seven dense columns plus a 38-char identifier is one column too many at that width — so
+the Repository column absorbs the table's slack and truncates last, with the full identifier in
+`title` and the accessible name. Two real defects the screenshot caught: column headers were
+inheriting their data column's `font-mono` (headers are display face, §2.2), and `text-transform`
+was not reaching the sort `<button>`, so half the header row was mixed case.
+
+**Run-detail routing (§3).** The pinned version is **Next 16.2**, where View Transitions are still
+experimental — so, per §3's own instruction, the shared-element morph is **not** committed to.
+`/app/runs/[id]` is a plain deep-linkable page and the transition is §3's stated fallback, a
+directional crossfade. Revisit when `<ViewTransition>` is stable; an intercepting-route overlay
+is not worth a route that has to work as both a modal and a page for one animation.
+
+**Hosting / cookies (§8.4, §12).** One apex, subdomain split. Implemented backend-side:
+`QWATCH_CLOUD_CORS_ORIGINS` (explicit allowlist, `allow_credentials=True`),
+`QWATCH_CLOUD_COOKIE_DOMAIN` for the apex-scoped `SameSite=Lax` session cookie, and
+`QWATCH_CLOUD_COOKIE_INSECURE` as the only escape hatch (real browsers treat `http://localhost`
+as a secure context, so it exists for the test client, not for dev).
+
+**Return-URL preservation (§8.5).** Done, both halves. `GET /auth/github?next=` carries the path
+in a short-lived cookie across GitHub's install flow; `api.safe_next()` validates on the way in
+*and* on the way out (relative same-origin paths only — no scheme, no `//host`, no control
+characters), and `lib/safe-next.ts` applies the same rule client-side.
+
+**Shipped alongside, because the dashboard could not render without them:** `GET /account` (§8.6),
+`GET /runs?status=|repo_id=|limit=|offset=` (§8.1 aggregate poll + §8.7 filter/paging, one
+handler), `repo_id` on the run payload so rows map without a name match, `POST /auth/logout`, and
+a `PUBLIC_REPO_FIELDS` filter — `GET /repos` was returning `tenant_id` and `runner_id`.
+
+**Deviations from §11.1 worth naming.** `SignalTrace` is written but **not wired into any view**;
+§11.1 is right that tuning it against nothing is wasted, so it lands in phase 2 against real run
+states. React-hook-form + zod (§6) are **not installed**: the forms here are four fields wide and
+native constraint validation plus a submit handler covers them — revisit if a form grows a
+cross-field rule. `sidebar`, `command`, `avatar`, `hover-card` and `scroll-area` were not pulled
+from shadcn: the rail is ~40 lines against a `sheet`, and ⌘K is §11.6 anyway.

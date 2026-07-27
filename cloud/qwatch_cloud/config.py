@@ -72,6 +72,26 @@ def dashboard_url():
     return os.environ.get("QWATCH_CLOUD_DASHBOARD_URL", "/")
 
 
+# -- dashboard origin split (app.<apex> talking to api.<apex>) -----------------
+
+def cors_origins():
+    """Explicit origin allowlist for the dashboard. '*' is rejected by browsers alongside
+    credentialed requests, so this is a list — never a wildcard."""
+    raw = os.environ.get("QWATCH_CLOUD_CORS_ORIGINS", "http://localhost:3000")
+    return [o.strip().rstrip("/") for o in raw.split(",") if o.strip()]
+
+
+def cookie_domain():
+    """Set to the apex ('.qwatch.dev') so a SameSite=Lax session cookie set by api.qwatch.dev is
+    sent from app.qwatch.dev — same site, different origin. Empty = host-only (local dev)."""
+    return os.environ.get("QWATCH_CLOUD_COOKIE_DOMAIN", "")
+
+
+def cookie_secure():
+    """Secure cookies everywhere except plain-http local dev."""
+    return os.environ.get("QWATCH_CLOUD_COOKIE_INSECURE") != "1"
+
+
 # -- Stripe billing -----------------------------------------------------------
 
 def stripe_secret_key():
