@@ -473,3 +473,28 @@ def test_cors_allows_the_dashboard_origin_with_credentials(client, monkeypatch):
     r = client.get("/account", headers={"Origin": "http://localhost:3000"})
     assert r.headers.get("access-control-allow-credentials") == "true"
     assert r.headers.get("access-control-allow-origin") == "http://localhost:3000"
+
+
+def test_single_repo_is_readable_and_scoped(client, tenant):
+    tid, _, headers = tenant
+    rid = db.create_repo(tid, "o/a", "https://a.test")
+    r = client.get(f"/repos/{rid}", headers=headers)
+    assert r.status_code == 200 and r.json()["full_name"] == "o/a"
+    assert "tenant_id" not in r.json()
+
+    other = security.new_api_key()
+    db.create_tenant("other", security.hash_key(other))
+    assert client.get(f"/repos/{rid}",
+                      headers={"Authorization": f"Bearer {other}"}).status_code == 404
+
+
+def test_github_repo_list_failure_does_not_leak_internals(client, tenant, monkeypatch):
+    tid, _, headers = tenant
+    db.upsert_account_from_install("99", "octo")
+    monkeypatch.setattr(db, "get_tenant",
+                        lambda _tid: {"id": tid, "tier": "pro", "github_installation_id": "99"})
+    def boom(_iid):
+        raise ValueError("Unable to load PEM file ... MalformedFraming")
+    monkeypatch.setattr(github, "list_repos", boom)
+    r = client.get("/github/repos", headers=headers)
+    assert r.status_code == 502 and "PEM" not in r.json()["detail"]

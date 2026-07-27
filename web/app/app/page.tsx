@@ -6,16 +6,21 @@ import { Plus } from "lucide-react";
 import { LinkButton } from "@/components/link-button";
 import { Skeleton } from "@/components/ui/skeleton";
 import { StatusTable, type Column } from "@/components/status-table";
-import { VerdictChip } from "@/components/verdict-chip";
+import { RepoStatusDot, VerdictChip } from "@/components/verdict-chip";
+import { RunNowButton } from "@/components/run-now-button";
 import { EmptyState, ErrorState, PageFrame, SectionHead } from "@/components/page-frame";
-import { useRepos, useRuns } from "@/lib/queries";
+import { useRepos, useRunningRuns, useRuns } from "@/lib/queries";
 import { cost, runDuration, shortId, shortSha, timeAgo } from "@/lib/format";
+import { cn } from "@/lib/utils";
 import type { Repo, Run } from "@/lib/types";
 
 export default function DashboardPage() {
   const router = useRouter();
   const repos = useRepos();
   const runs = useRuns();
+  // §7 — ONE aggregate poll for the whole dashboard's liveness, mapped onto rows below
+  const running = useRunningRuns();
+  const liveRepoIds = new Set((running.data ?? []).map((r) => r.repo_id).filter(Boolean));
 
   const runColumns: Column<Run>[] = [
     {
@@ -110,7 +115,12 @@ export default function DashboardPage() {
         ) : (
           <div className="divide-y divide-hairline border-y border-hairline">
             {repos.data.map((repo) => (
-              <RepoRow key={repo.id} repo={repo} runs={runs.data} />
+              <RepoRow
+                key={repo.id}
+                repo={repo}
+                runs={runs.data}
+                live={liveRepoIds.has(repo.id)}
+              />
             ))}
           </div>
         )}
@@ -143,10 +153,24 @@ export default function DashboardPage() {
   );
 }
 
-function RepoRow({ repo, runs }: { repo: Repo; runs: Run[] | undefined }) {
-  const last = runs?.find((r) => r.repo === repo.full_name);
+function RepoRow({
+  repo,
+  runs,
+  live,
+}: {
+  repo: Repo;
+  runs: Run[] | undefined;
+  live: boolean;
+}) {
+  const last = runs?.find((r) => r.repo_id === repo.id);
   return (
     <div className="flex min-h-10 flex-wrap items-center gap-x-4 gap-y-1 px-2 py-1.5">
+      {/* §2.4 — this view's signal is the live dot; "armed" reads as text so the two don't
+          compete for the same meaning in one view */}
+      <RepoStatusDot
+        live={live}
+        title={live ? "A run is in progress" : repo.qa_on_commit ? "Armed, idle" : "Not armed"}
+      />
       <Link
         href={`/app/repos/${repo.id}`}
         // below sm the identifier gets its own line rather than being squeezed to 8 characters
@@ -160,12 +184,24 @@ function RepoRow({ repo, runs }: { repo: Repo; runs: Run[] | undefined }) {
       <span className="font-mono text-[12px] text-bone-dim">
         {repo.branches === "all" ? "all branches" : repo.branches}
       </span>
-      <span className="font-display text-[11px] tracking-[0.06em] uppercase text-bone-dim">
+      <span
+        className={cn(
+          "font-display text-[11px] tracking-[0.06em] uppercase",
+          repo.qa_on_commit ? "text-signal" : "text-bone-dim",
+        )}
+      >
         {repo.qa_on_commit ? "armed" : "idle"}
       </span>
       <span className="w-[13ch] text-right">
-        {last ? <VerdictChip status={last.status} /> : <span className="text-bone-dim">—</span>}
+        {live ? (
+          <VerdictChip status="running" />
+        ) : last ? (
+          <VerdictChip status={last.status} />
+        ) : (
+          <span className="text-bone-dim">—</span>
+        )}
       </span>
+      <RunNowButton repoId={repo.id} size="sm" />
     </div>
   );
 }

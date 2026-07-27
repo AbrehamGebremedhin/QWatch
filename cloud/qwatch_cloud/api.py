@@ -4,6 +4,7 @@ Tenant provisioning is either the GitHub App install (self-serve) or the operato
 
 import io
 import json
+import logging
 import secrets as _secrets
 import time
 import zipfile
@@ -182,8 +183,10 @@ def installable_repos(tenant=Depends(auth)):
         raise HTTPException(400, "no GitHub App installation for this account")
     try:
         return {"repos": github.list_repos(tenant["github_installation_id"])}
-    except Exception as e:
-        raise HTTPException(502, f"could not list repos from GitHub: {e}")
+    except Exception:
+        # the upstream text is PEM/urllib internals — it belongs in the log, not in the UI
+        logging.exception("listing installation repos failed for account %s", tenant["id"])
+        raise HTTPException(502, "could not reach GitHub for this installation")
 
 
 PUBLIC_REPO_FIELDS = ("id", "provider", "full_name", "target_url", "branches",
@@ -216,6 +219,11 @@ def _owned_repo(repo_id, tenant):
     if not repo:
         raise HTTPException(404, "repo not found")
     return repo
+
+
+@app.get("/repos/{repo_id}")
+def get_one_repo(repo_id: str, tenant=Depends(auth)):
+    return _public_repo(_owned_repo(repo_id, tenant))
 
 
 @app.patch("/repos/{repo_id}")

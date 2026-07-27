@@ -1,15 +1,19 @@
 "use client";
 
+import { useEffect } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { api, post } from "@/lib/api";
-import type { Account, Repo, Run } from "@/lib/types";
+import { api, patch, post } from "@/lib/api";
+import type { Account, Repo, RepoPlan, Run } from "@/lib/types";
 
 export const keys = {
   account: ["account"] as const,
   repos: ["repos"] as const,
+  repo: (id: string) => ["repo", id] as const,
+  githubRepos: ["github-repos"] as const,
   runs: ["runs"] as const,
   repoRuns: (repoId: string) => ["runs", { repoId }] as const,
-  running: ["runs", "running"] as const,
+  // deliberately NOT under ["runs"]: invalidating the lists must not invalidate the poll itself
+  running: ["running-runs"] as const,
   run: (id: string) => ["run", id] as const,
   plan: (repoId: string) => ["plan", repoId] as const,
   channels: ["channels"] as const,
@@ -30,11 +34,94 @@ export function useRepos() {
   });
 }
 
+export function useRepo(id: string) {
+  return useQuery({ queryKey: keys.repo(id), queryFn: () => api<Repo>(`/repos/${id}`) });
+}
+
+/** The install's repo pick-list. Hits GitHub server-side, so it is slow and not worth re-fetching. */
+export function useGithubRepos(enabled = true) {
+  return useQuery({
+    queryKey: keys.githubRepos,
+    queryFn: async () => (await api<{ repos: string[] }>("/github/repos")).repos,
+    enabled,
+    staleTime: 5 * 60_000,
+    retry: false,
+  });
+}
+
 export function useRuns(repoId?: string) {
   return useQuery({
     queryKey: repoId ? keys.repoRuns(repoId) : keys.runs,
     queryFn: async () =>
       (await api<{ runs: Run[] }>(`/runs${repoId ? `?repo_id=${repoId}` : ""}`)).runs,
+  });
+}
+
+/**
+ * §7 — dashboard liveness is ONE aggregate poll, never a fan-out. Ten running repos must not
+ * become ten requests per tick. Faster while something is live, slow while the console is idle.
+ */
+export function useRunningRuns() {
+  const qc = useQueryClient();
+  const q = useQuery({
+    queryKey: keys.running,
+    queryFn: async () => (await api<{ runs: Run[] }>("/runs?status=running")).runs,
+    refetchInterval: (query) => (query.state.data?.length ? 5_000 : 20_000),
+    staleTime: 0,
+  });
+  // A run entering or leaving `running` is the only cue that the run LISTS are stale, so this one
+  // poll drives every live surface — no second interval on /runs.
+  const liveIds = (q.data ?? [])
+    .map((r) => r.id)
+    .sort()
+    .join(",");
+  useEffect(() => {
+    qc.invalidateQueries({ queryKey: keys.runs });
+  }, [liveIds, qc]);
+  return q;
+}
+
+export function useConnectRepo() {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: (body: {
+      full_name: string;
+      target_url: string;
+      execution: string;
+      branches: string;
+    }) => post<Repo>("/repos", body),
+    onSuccess: () => qc.invalidateQueries({ queryKey: keys.repos }),
+  });
+}
+
+/**
+ * Inline PATCH on change with optimistic UI (§7): the switch moves under the finger, and rolls
+ * back with a toast if the write loses.
+ */
+export function useUpdateRepo(id: string) {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: (body: Partial<Repo>) => patch<Repo>(`/repos/${id}`, body),
+    onMutate: async (body) => {
+      await qc.cancelQueries({ queryKey: keys.repo(id) });
+      const previous = qc.getQueryData<Repo>(keys.repo(id));
+      if (previous) qc.setQueryData<Repo>(keys.repo(id), { ...previous, ...body });
+      return { previous };
+    },
+    onError: (_e, _body, ctx) => {
+      if (ctx?.previous) qc.setQueryData(keys.repo(id), ctx.previous);
+    },
+    onSettled: () => {
+      qc.invalidateQueries({ queryKey: keys.repo(id) });
+      qc.invalidateQueries({ queryKey: keys.repos });
+    },
+  });
+}
+
+export function usePlan(repoId: string) {
+  return useQuery({
+    queryKey: keys.plan(repoId),
+    queryFn: () => api<RepoPlan>(`/repos/${repoId}/plan`),
   });
 }
 
@@ -48,3 +135,5 @@ export function useRunNow() {
     },
   });
 }
+
+export { areaSet, encodeAreas } from "@/lib/areas";

@@ -21,7 +21,8 @@ export function SignalTrace({
     <div
       role="presentation"
       aria-label={label}
-      className={cn("relative h-px w-full overflow-hidden", className)}
+      // 2px, not 1: at a hairline the sweep is indistinguishable from the border it sits on
+      className={cn("relative h-0.5 w-full overflow-hidden", className)}
     >
       {live ? (
         <>
