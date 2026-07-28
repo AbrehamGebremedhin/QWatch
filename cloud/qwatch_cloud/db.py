@@ -21,7 +21,8 @@ create table if not exists repos(
   id text primary key, tenant_id text, provider text default 'github',
   full_name text, target_url text, branches text default 'all',
   qa_on_commit integer default 0, enabled_areas text default '',
-  execution text default 'hosted', runner_id text, created real);
+  execution text default 'hosted', runner_id text, created real,
+  connected integer default 1);
 create table if not exists plans(
   repo_id text primary key, plan_json text, notes_md text default '',
   commit_sha text, generated real);
@@ -44,6 +45,7 @@ def connect():
 # ponytail: an ADD COLUMN list, not a migration framework — revisit at the first table rewrite.
 MIGRATIONS = [
     "alter table jobs add column last_heartbeat real",
+    "alter table repos add column connected integer default 1",
 ]
 
 
@@ -256,6 +258,14 @@ def repos_by_full_name(full_name):
     (across accounts), then filters by installation + branch + qa_on_commit."""
     with connect() as c:
         return [dict(r) for r in c.execute("select * from repos where full_name=?", (full_name,))]
+
+
+def set_repos_connected(tenant_id, connected):
+    """Flip a whole account's repos when its GitHub App installation comes or goes (§8.10). The
+    repos are kept, not deleted: their runs stay readable and a reinstall picks straight back up."""
+    with connect() as c:
+        c.execute("update repos set connected=? where tenant_id=?", (1 if connected else 0,
+                                                                     tenant_id))
 
 
 def update_repo(repo_id, **fields):

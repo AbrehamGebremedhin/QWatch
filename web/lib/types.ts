@@ -67,10 +67,27 @@ export type RepoPlan = {
   generated: number | null;
 };
 
+export const CHANNEL_KINDS = ["telegram", "slack", "discord", "email"] as const;
+export type ChannelKind = (typeof CHANNEL_KINDS)[number];
+
 export type Channel = {
   id: string;
-  kind: "telegram" | "slack" | "discord" | "email";
+  kind: ChannelKind;
   config: Record<string, string>;
+};
+
+export type TierInfo = {
+  id: Tier;
+  monthly_runs: number;
+  max_cases: number;
+  max_areas: number;
+  cost_cap: number;
+  browsers: string[];
+  viewports: string[];
+  channels: string[];
+  signoff: boolean;
+  a11y: boolean;
+  secrets: boolean;
 };
 
 export type Account = {

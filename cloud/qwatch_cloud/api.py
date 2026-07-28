@@ -116,6 +116,7 @@ def github_callback(request: Request, code: str = "", installation_id: str = "",
         except Exception:
             login = ""  # identity is a nicety; the installation id is the real key
     tid = db.upsert_account_from_install(installation_id, login)
+    db.set_repos_connected(tid, True)  # a reinstall picks straight back up where it left off
     # re-validate the cookie value: it's client-supplied data, whatever put it there
     resp = RedirectResponse(config.dashboard_url().rstrip("/") + safe_next(qw_oauth_next))
     resp.set_cookie("qw_session", security.sign_session(tid), max_age=SESSION_TTL,
@@ -194,7 +195,7 @@ def installable_repos(tenant=Depends(auth)):
 
 
 PUBLIC_REPO_FIELDS = ("id", "provider", "full_name", "target_url", "branches",
-                      "qa_on_commit", "enabled_areas", "execution", "created")
+                      "qa_on_commit", "enabled_areas", "execution", "created", "connected")
 
 
 def _public_repo(repo):
@@ -290,6 +291,17 @@ async def github_webhook(request: Request, x_github_event: str = Header(None),
     body = await request.body()
     if not github.verify_webhook(body, x_hub_signature_256):
         raise HTTPException(401, "bad signature")  # unsigned/forged payloads never enqueue a run
+    if x_github_event == "installation":
+        # §8.10 — without this an uninstalled app leaves repos looking healthy until the next run
+        # fails for reasons the dashboard can't explain
+        payload = json.loads(body)
+        action = payload.get("action")
+        if action not in ("deleted", "suspend", "unsuspend"):
+            return {"ok": True, "ignored": f"installation.{action}"}
+        acct = db.tenant_by_installation(payload.get("installation", {}).get("id", ""))
+        if acct:
+            db.set_repos_connected(acct["id"], action == "unsuspend")
+        return {"ok": True, "installation": action}
     if x_github_event != "push":
         return {"ok": True, "ignored": x_github_event}
     payload = json.loads(body)
@@ -465,6 +477,26 @@ def remove_channel(cid: str, tenant=Depends(auth)):
 
 
 # -- subscriptions (Stripe) (6.G) ---------------------------------------------
+
+@app.get("/tiers")
+def list_tiers():
+    """The plan comparison, straight off the one table that enforces it (tiers.py) — so the
+    billing page can never drift from what a run actually gets. Public: it is the pricing page's
+    data too, and there is nothing secret in a limit."""
+    return {"tiers": [
+        {"id": name,
+         "monthly_runs": t["monthly_runs"],
+         "max_cases": t["plan"]["max_cases"],
+         "max_areas": t["plan"]["max_areas"],
+         "cost_cap": t["cost_cap"],
+         "browsers": t["matrix"]["browsers"],
+         "viewports": t["matrix"]["viewports"],
+         "channels": [c for c in t["channels"] if c not in ("markdown", "html")],
+         "signoff": t["signoff"],
+         "a11y": t["a11y"],
+         "secrets": t["secrets"]}
+        for name, t in tiers.TIERS.items()]}
+
 
 class CheckoutRequest(BaseModel):
     tier: str  # pro | max

@@ -767,3 +767,67 @@ def test_reaper_leaves_hosted_runs_alone(client, tenant, monkeypatch):
     db.update_job(jid, status="running", last_heartbeat=time.time() - 3600)
     assert worker.reap_stale_local_jobs() == []   # hosted has a watchdog; the lease is not for it
     assert db.get_job(jid)["status"] == "running"
+
+
+# -- phase 4: tiers, and the installation lifecycle (§5.9, §8.10) -------------
+
+def test_tiers_are_served_from_the_table_that_enforces_them(client):
+    served = {t["id"]: t for t in client.get("/tiers").json()["tiers"]}
+    assert set(served) == set(tiers.TIERS)
+    assert served["free"]["monthly_runs"] == tiers.get("free")["monthly_runs"]
+    assert served["max"]["cost_cap"] == 0            # 0 = metered, the billing page says so
+    assert "markdown" not in served["pro"]["channels"]   # report formats are not "channels" here
+    assert served["free"]["channels"] == []
+
+
+def _signed(monkeypatch, body):
+    monkeypatch.setenv("GITHUB_WEBHOOK_SECRET", "s3cret")
+    sig = "sha256=" + hmac.new(b"s3cret", body, hashlib.sha256).hexdigest()
+    return {"X-Hub-Signature-256": sig}
+
+
+def test_uninstalling_the_app_marks_repos_disconnected_without_deleting_them(client, monkeypatch):
+    tid = db.upsert_account_from_install("4242", "octo")
+    rid = db.create_repo(tid, "o/site", "https://site.test")
+    jid = db.create_job(tid, "o/site", "https://site.test", repo_id=rid)
+    assert db.get_repo(rid)["connected"] == 1
+
+    body = json.dumps({"action": "deleted", "installation": {"id": 4242}}).encode()
+    r = client.post("/webhooks/github", content=body,
+                    headers={**_signed(monkeypatch, body), "X-GitHub-Event": "installation"})
+    assert r.status_code == 200
+    assert db.get_repo(rid)["connected"] == 0
+    assert db.get_job(jid) is not None      # runs stay readable; nothing is destroyed
+
+
+def test_suspend_and_unsuspend_flip_the_same_flag(client, monkeypatch):
+    tid = db.upsert_account_from_install("4243", "octo")
+    rid = db.create_repo(tid, "o/site", "https://site.test")
+    for action, expected in [("suspend", 0), ("unsuspend", 1)]:
+        body = json.dumps({"action": action, "installation": {"id": 4243}}).encode()
+        client.post("/webhooks/github", content=body,
+                    headers={**_signed(monkeypatch, body), "X-GitHub-Event": "installation"})
+        assert db.get_repo(rid)["connected"] == expected
+
+
+def test_reinstalling_reconnects_the_account(client, monkeypatch):
+    monkeypatch.setattr(github, "install_url", lambda state: f"https://github.test/i?state={state}")
+    tid = db.upsert_account_from_install("4244", "octo")
+    rid = db.create_repo(tid, "o/site", "https://site.test")
+    db.set_repos_connected(tid, False)
+
+    client.get("/auth/github", follow_redirects=False)
+    state = client.cookies.get("qw_oauth_state")
+    client.get(f"/auth/github/callback?installation_id=4244&state={state}", follow_redirects=False)
+    assert db.get_repo(rid)["connected"] == 1
+
+
+def test_an_unsigned_installation_webhook_changes_nothing(client, monkeypatch):
+    tid = db.upsert_account_from_install("4245", "octo")
+    rid = db.create_repo(tid, "o/site", "https://site.test")
+    monkeypatch.setenv("GITHUB_WEBHOOK_SECRET", "s3cret")
+    body = json.dumps({"action": "deleted", "installation": {"id": 4245}}).encode()
+    r = client.post("/webhooks/github", content=body,
+                    headers={"X-Hub-Signature-256": "sha256=deadbeef",
+                             "X-GitHub-Event": "installation"})
+    assert r.status_code == 401 and db.get_repo(rid)["connected"] == 1

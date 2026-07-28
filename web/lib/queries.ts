@@ -2,8 +2,17 @@
 
 import { useEffect } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { NOT_MODIFIED, api, getWithEtag, patch, post } from "@/lib/api";
-import { isTerminal, type Account, type LogChunk, type Repo, type RepoPlan, type Run } from "@/lib/types";
+import { NOT_MODIFIED, api, del, getWithEtag, patch, post } from "@/lib/api";
+import {
+  isTerminal,
+  type Account,
+  type Channel,
+  type LogChunk,
+  type Repo,
+  type RepoPlan,
+  type Run,
+  type TierInfo,
+} from "@/lib/types";
 
 export const keys = {
   account: ["account"] as const,
@@ -137,6 +146,56 @@ export function useRunNow() {
 }
 
 export { areaSet, encodeAreas } from "@/lib/areas";
+
+// -- channels · billing · runners --------------------------------------------
+
+export function useChannels() {
+  return useQuery({
+    queryKey: keys.channels,
+    queryFn: async () => (await api<{ channels: Channel[] }>("/channels")).channels,
+  });
+}
+
+export function useAddChannel() {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: (body: { kind: string; config: Record<string, string>; secret: string }) =>
+      post<{ id: string }>("/channels", body),
+    onSuccess: () => qc.invalidateQueries({ queryKey: keys.channels }),
+  });
+}
+
+export function useDeleteChannel() {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: (id: string) => del<{ ok: boolean }>(`/channels/${id}`),
+    onSuccess: () => qc.invalidateQueries({ queryKey: keys.channels }),
+  });
+}
+
+/** Public and unchanging within a session — the same table that enforces the limits (§5.9). */
+export function useTiers() {
+  return useQuery({
+    queryKey: ["tiers"],
+    queryFn: async () => (await api<{ tiers: TierInfo[] }>("/tiers")).tiers,
+    staleTime: Infinity,
+  });
+}
+
+export function useCheckout() {
+  return useMutation({
+    mutationFn: (tier: string) => post<{ url: string }>("/billing/checkout", { tier }),
+  });
+}
+
+/** §5.7 — minting rotates the account's key, so the old one stops working. Shown once. */
+export function useMintAgentToken() {
+  return useMutation({ mutationFn: () => post<{ token: string }>("/agent/tokens") });
+}
+
+export function useLogout() {
+  return useMutation({ mutationFn: () => post<{ ok: boolean }>("/auth/logout") });
+}
 
 // -- run detail (§7's polling contract) --------------------------------------
 

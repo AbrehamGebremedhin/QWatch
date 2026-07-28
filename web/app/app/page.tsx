@@ -2,7 +2,7 @@
 
 import Link from "next/link";
 import { useRouter } from "next/navigation";
-import { Plus } from "lucide-react";
+import { PlugZap, Plus } from "lucide-react";
 import { LinkButton } from "@/components/link-button";
 import { Skeleton } from "@/components/ui/skeleton";
 import { StatusTable, type Column } from "@/components/status-table";
@@ -178,6 +178,20 @@ function RepoRow({
       >
         {repo.full_name}
       </Link>
+      {/* §9.5 — an uninstalled GitHub App shows here rather than surfacing as a mystery run
+          failure later. Past runs stay readable either way. */}
+      {repo.connected === 0 ? (
+        <span className="inline-flex items-center gap-2 font-display text-[11px] tracking-[0.06em] uppercase text-flaky">
+          <PlugZap className="size-3.5" />
+          disconnected
+          <Link
+            href="/app/settings"
+            className="text-signal normal-case tracking-normal hover:underline"
+          >
+            Reconnect
+          </Link>
+        </span>
+      ) : null}
       <span className="rounded-[3px] border border-hairline px-1.5 py-0.5 font-display text-[11px] tracking-[0.06em] uppercase text-bone-dim">
         {repo.execution}
       </span>

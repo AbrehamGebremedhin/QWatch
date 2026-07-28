@@ -683,6 +683,26 @@ shot in `report.html` as a data URI, so surfacing them separately would mean a w
 artifact-serving endpoint to duplicate what "Full report" already opens. `cases[]` carries at most
 20 evidence lines per case.
 
+### Phase 4 — Channels · Billing · Runners · Settings ✅
+
+**Tier comparison reads the enforcing table.** New `GET /tiers` serves the public shape of
+`tiers.py` — limits are not secret, and the pricing page needs the same data — so the billing
+comparison can never drift from what a run actually gets. Prices stay out of it: they live as
+Stripe price ids in the environment, and §5.9 asks for a *limits* comparison.
+
+**§8.10 landed here rather than "later".** `installation.deleted` / `suspend` / `unsuspend` flip a
+`connected` flag on the account's repos; the repos and their runs are kept, so history stays
+readable and a reinstall (which sets the flag back) picks straight up. The dashboard row renders
+**disconnected** with a *Reconnect* link, which is §9.5's row made real.
+
+**A §2.1 violation the screenshot caught.** The billing comparison's yes/no flags were rendering
+in `--pass` green. Status colour is quarantined to verdicts — "this plan includes a11y checks" is
+a feature, not a result — so the flags are bone/bone-dim and the check/minus icon carries it.
+
+**Deviation.** No runners *list*: there is no endpoint for connected agents (§8, "later"), so the
+page shows what actually exists — the token, the exact command, and the repositories set to run
+locally. Inventing a fake "1 runner online" from repo config would be worse than not showing one.
+
 ### Phase 1 deviations from §11.1 worth naming `SignalTrace` is written but **not wired into any view**;
 §11.1 is right that tuning it against nothing is wasted, so it lands in phase 2 against real run
 states. React-hook-form + zod (§6) are **not installed**: the forms here are four fields wide and
