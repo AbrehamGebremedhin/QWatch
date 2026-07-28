@@ -35,6 +35,13 @@ def job_timeout():
     return int(os.environ.get("QWATCH_CLOUD_JOB_TIMEOUT", "1800"))
 
 
+def agent_lease_ttl():
+    """How long a local job may go without a progress post before it is treated as abandoned.
+    Generous on purpose: the agent posts between cases, and one case can legitimately run for
+    minutes — reaping a healthy long run is worse than reporting a dead one slowly."""
+    return int(os.environ.get("QWATCH_CLOUD_AGENT_LEASE_TTL", "600"))
+
+
 # -- GitHub App (self-serve connect, repo list, webhooks) ---------------------
 
 def github_app_id():

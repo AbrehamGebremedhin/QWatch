@@ -34,8 +34,8 @@ export type RunCase = {
   reason?: string;
   actual?: string;
   repro?: string[];
+  /** console + page errors and failed requests the browser noticed, as the engine phrased them */
   evidence?: string[];
-  shots?: string[];
 };
 
 export type Repo = {

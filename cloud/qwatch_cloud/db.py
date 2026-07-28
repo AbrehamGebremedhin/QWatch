@@ -39,9 +39,22 @@ def connect():
     return c
 
 
+# Columns added after the first schema shipped. `create table if not exists` never migrates an
+# existing file, so each one is applied on its own and an already-present column is not an error.
+# ponytail: an ADD COLUMN list, not a migration framework — revisit at the first table rewrite.
+MIGRATIONS = [
+    "alter table jobs add column last_heartbeat real",
+]
+
+
 def init_db():
     with connect() as c:
         c.executescript(SCHEMA)
+        for stmt in MIGRATIONS:
+            try:
+                c.execute(stmt)
+            except sqlite3.OperationalError:
+                pass  # already applied
 
 
 def create_tenant(name, api_key_hash, github_token_enc=None, tier="free"):
@@ -131,15 +144,34 @@ def set_api_key_hash(tenant_id, key_hash):
 
 def claim_local_jobs(tenant_id, limit=5):
     """Atomically hand a runner agent its account's queued local-execution jobs (flip them to
-    'running' so two agents don't double-run one)."""
+    'running' so two agents don't double-run one). The claim starts the lease clock — from here
+    the agent's own progress posts are what proves it is still alive (§8.9)."""
+    now = time.time()
     with connect() as c:
         rows = c.execute(
             "select j.* from jobs j join repos r on j.repo_id=r.id "
             "where j.tenant_id=? and j.status='queued' and r.execution='local' "
             "order by j.created limit ?", (tenant_id, limit)).fetchall()
         for r in rows:
-            c.execute("update jobs set status='running' where id=?", (r["id"],))
+            c.execute("update jobs set status='running', last_heartbeat=? where id=?",
+                      (now, r["id"]))
     return [dict(r) for r in rows]
+
+
+def touch_heartbeat(jid):
+    with connect() as c:
+        c.execute("update jobs set last_heartbeat=? where id=?", (time.time(), jid))
+
+
+def expired_local_jobs(ttl):
+    """Local jobs whose runner has gone quiet past the lease TTL. Falls back to `created` for a
+    job claimed before heartbeats existed, so an old row can still be reaped."""
+    cutoff = time.time() - ttl
+    with connect() as c:
+        return [dict(r) for r in c.execute(
+            "select j.* from jobs j join repos r on j.repo_id=r.id "
+            "where r.execution='local' and j.status in ('running','cancelling') "
+            "and coalesce(j.last_heartbeat, j.created) < ?", (cutoff,))]
 
 
 def create_job(tenant_id, repo, url, repo_id=None, commit_sha=None):

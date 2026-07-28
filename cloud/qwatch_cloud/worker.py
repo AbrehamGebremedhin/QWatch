@@ -7,6 +7,7 @@ ponytail: in-process queue.Queue + one daemon thread is the whole MVP. The real 
 README, not just throughput — swap this module out, keep the rest."""
 
 import json
+import logging
 import os
 import queue
 import subprocess
@@ -48,6 +49,38 @@ def cancel(jid):
 
 def start_worker():
     t = threading.Thread(target=_loop, daemon=True, name="qwatch-worker")
+    t.start()
+    return t
+
+
+def reap_stale_local_jobs():
+    """§8.9 — a local job whose agent died would otherwise sit at 'running' forever, and the UI
+    cannot tell that apart from a slow run on its own. The agent's incremental progress posts ARE
+    the heartbeat, so there is no second liveness mechanism to keep in sync. Returns what it
+    reaped, for the test and the log."""
+    reaped = []
+    for job in db.expired_local_jobs(config.agent_lease_ttl()):
+        if job["status"] == "cancelling":
+            # the stop was requested and the agent never came back to acknowledge it
+            db.update_job(job["id"], status="cancelled", finished=time.time())
+        else:
+            db.update_job(job["id"], status="failed", error="runner disconnected",
+                          finished=time.time())
+        reaped.append(job["id"])
+    return reaped
+
+
+def _reaper_loop():
+    while True:
+        time.sleep(config.agent_lease_ttl() / 4)
+        try:
+            reap_stale_local_jobs()
+        except Exception:
+            logging.exception("stale-local-job reaper failed")
+
+
+def start_reaper():
+    t = threading.Thread(target=_reaper_loop, daemon=True, name="qwatch-reaper")
     t.start()
     return t
 
@@ -215,6 +248,55 @@ def execute_job(jid):
                   run_dir=str(run_dir) if run_dir else None,
                   error=None if ok else f"run errored: {out[-500:]}",
                   finished=time.time())
+
+
+# What a case row carries to the dashboard. Deliberately a projection, not the raw result: a
+# result dict also holds every browser step and token count, and cases[] is polled every 2s.
+CASE_FIELDS = ("id", "title", "area", "duration_ms", "severity", "reason", "actual",
+               "repro", "evidence")
+EVIDENCE_LIMIT = 20  # per case; the full list is in the report
+
+
+def _cases_from_results(path):
+    """A finished run's richer source: results.json has the reason, repro and evidence that the
+    live progress file deliberately leaves out."""
+    data = json.loads(path.read_text(encoding="utf-8"))
+    out = []
+    for r in data.get("results", []):
+        case = {"id": r.get("id"), "title": r.get("title", ""), "area": r.get("area", ""),
+                "status": "flaky" if r.get("status") == "flaky"
+                          else ("pass" if r.get("verdict") == "pass" else "fail"),
+                "duration_ms": round(r.get("duration", 0) * 1000),
+                "severity": r.get("severity"), "reason": r.get("reason"),
+                "actual": r.get("actual"), "repro": r.get("repro") or [],
+                "evidence": (r.get("evidence") or [])[:EVIDENCE_LIMIT]}
+        out.append({k: v for k, v in case.items() if k in CASE_FIELDS or k == "status"})
+    return out
+
+
+def read_cases(tenant_id, jid, run_dir=None):
+    """The verdict stream's data source (§8.3). A finished run reads results.json; a run still
+    going reads the engine's progress file, which carries queued and running rows — and therefore
+    the denominator a completion log could never provide."""
+    if run_dir:
+        results = Path(run_dir) / "results.json"
+        if results.exists():
+            try:
+                return _cases_from_results(results)
+            except Exception:
+                pass  # truncated artifact — fall through to the progress file
+        prog = Path(run_dir) / "progress.json"
+        if prog.exists():
+            return json.loads(prog.read_text(encoding="utf-8")).get("cases", [])
+    # mid-run (hosted worker or an agent's incremental upload): newest run dir under the workdir
+    found = sorted((config.storage_root() / tenant_id / jid / ".qwatch" / "runs")
+                   .glob("*/progress.json"))
+    if not found:
+        return []
+    try:
+        return json.loads(found[-1].read_text(encoding="utf-8")).get("cases", [])
+    except Exception:
+        return []  # caught mid-replace on a filesystem without atomic rename; the next poll wins
 
 
 def _collect(workdir):

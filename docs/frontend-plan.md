@@ -642,7 +642,48 @@ characters), and `lib/safe-next.ts` applies the same rule client-side.
 handler), `repo_id` on the run payload so rows map without a name match, `POST /auth/logout`, and
 a `PUBLIC_REPO_FIELDS` filter — `GET /repos` was returning `tenant_id` and `runner_id`.
 
-**Deviations from §11.1 worth naming.** `SignalTrace` is written but **not wired into any view**;
+### Phase 3 — the run panel ✅ (3a and 3b, in that order)
+
+**Log storage (§8.2, §12).** Full log to a **file per run**, cursor on a byte offset; `jobs.log`
+stays the truncated tail for list views, refreshed on a 2s timer instead of once per line. The
+endpoint reports `gap: true` when a cursor can't be honoured — a stale cursor, or a first read
+capped at 512 KB — and `LogTail` draws the break rather than splicing text that doesn't join up.
+The file is opened `newline=""`: on Windows the default would rewrite `\n` and shift every offset
+after it.
+
+**Per-case progress (§8.3).** As specified: the engine writes the **full planned set** at run
+start as `queued`, then mutates each case **in place**, as a single JSON document rewritten
+atomically (temp file + `os.replace`) — `qwatch/progress.py`. The cloud reads it into `cases[]`;
+a *finished* run reads `results.json` instead, which additionally carries reason, actual, repro
+and evidence. `cases[]` is a **projection**, not the raw result: browser steps and token counts
+would otherwise ride a 2s poll. It never appears on `GET /runs` or the aggregate poll.
+
+**ETag, and why not `?since_case=`.** `GET /runs/{id}` is guarded by `If-None-Match`. The
+mutating list settles it: `since_case` only handles appends, but statuses change in place, so a
+changed tick re-sends the whole list (~2.3 KB measured on an 11-case run) and every unchanged tick
+is a 304 with no body. Verified end to end against the running stack.
+
+**Local-run upload (§12): incremental, as the plan leans.** The agent streams the engine's stdout
+and posts the progress file plus new log lines to `POST /agent/jobs/{id}/progress` every 5s — it
+is only moving bytes the engine already wrote on that machine. A local run therefore streams
+exactly like a hosted one, and §5.6's separate blank-panel state now only appears before the first
+post. Two consequences fell out of building it: a failed post keeps its lines for the next attempt
+(a dropped post must not become a silent hole) with a bounded backlog past 256 KB, and the
+response tells the agent when the run was cancelled so it stops rather than finishing discarded
+work.
+
+**Lease + reaper (§8.9).** Coupled to the above exactly as the plan requires: the progress posts
+**are** the heartbeat, so there is no second liveness mechanism. A local job quiet past the TTL
+(default 600s, deliberately generous — one case can legitimately take minutes) becomes
+**failed — "runner disconnected"**; one that was mid-cancel becomes `cancelled`, never `failed`.
+Hosted runs are untouched: they have the watchdog.
+
+**Deviations worth naming.** No screenshot in the evidence panel: the engine already embeds every
+shot in `report.html` as a data URI, so surfacing them separately would mean a whole
+artifact-serving endpoint to duplicate what "Full report" already opens. `cases[]` carries at most
+20 evidence lines per case.
+
+### Phase 1 deviations from §11.1 worth naming `SignalTrace` is written but **not wired into any view**;
 §11.1 is right that tuning it against nothing is wasted, so it lands in phase 2 against real run
 states. React-hook-form + zod (§6) are **not installed**: the forms here are four fields wide and
 native constraint validation plus a submit handler covers them — revisit if a form grows a

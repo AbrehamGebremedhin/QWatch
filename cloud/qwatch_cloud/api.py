@@ -2,9 +2,11 @@
 and configure repos, view their plan, enqueue runs, poll status, serve reports.
 Tenant provisioning is either the GitHub App install (self-serve) or the operator CLI."""
 
+import hashlib
 import io
 import json
 import logging
+import re
 import secrets as _secrets
 import time
 import zipfile
@@ -13,6 +15,7 @@ from pathlib import Path
 
 from fastapi import Cookie, Depends, FastAPI, Header, HTTPException, Request
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi import Response
 from fastapi.responses import FileResponse, JSONResponse, RedirectResponse
 from pydantic import BaseModel
 
@@ -27,6 +30,7 @@ async def lifespan(app):
     db.init_db()
     db.reset_stale_jobs()
     worker.start_worker()
+    worker.start_reaper()
     yield
 
 
@@ -353,6 +357,48 @@ def _safe_extract(fileobj, dest):
         z.extractall(dest)
 
 
+class AgentProgress(BaseModel):
+    run_dir: str = ""      # the engine's run-dir name, e.g. '20260728-140102-123456'
+    progress: dict = {}    # the engine's progress.json, verbatim
+    log: str = ""          # engine stdout since the agent's last post
+
+
+RUN_DIR_RE = re.compile(r"^[0-9A-Za-z._-]{1,64}$")
+
+
+@app.post("/agent/jobs/{jid}/progress")
+def agent_progress(jid: str, req: AgentProgress, tenant=Depends(auth)):
+    """A runner reporting mid-run (§12: incremental upload). The engine already writes both of
+    these on the agent's machine, so a local run streams into the same `cases[]` and log a hosted
+    one does — and §5.6 needs no separate blank state.
+
+    These posts double as the agent's lease heartbeat (§8.9): there is no second liveness
+    mechanism to keep in step with this one. The response says whether the run was cancelled, so
+    the agent stops instead of finishing work nobody wants."""
+    job = db.get_job(jid, tenant["id"])
+    if not job:
+        raise HTTPException(404, "job not found")
+    cancelled = job["status"] in ("cancelling", "cancelled")
+
+    if req.progress.get("cases") and req.run_dir:
+        if not RUN_DIR_RE.match(req.run_dir):
+            raise HTTPException(400, "invalid run dir")  # agent-supplied: never a path fragment
+        dest = config.storage_root() / tenant["id"] / jid / ".qwatch" / "runs" / req.run_dir
+        dest.mkdir(parents=True, exist_ok=True)
+        tmp = dest / "progress.json.tmp"
+        tmp.write_text(json.dumps(req.progress), encoding="utf-8")
+        tmp.replace(dest / "progress.json")  # atomic: a poll never reads a half-written document
+
+    if req.log:
+        path = worker.run_log_path(tenant["id"], jid)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        with path.open("a", encoding="utf-8", errors="replace", newline="") as f:
+            f.write(req.log)
+
+    db.touch_heartbeat(jid)
+    return {"ok": True, "cancelled": cancelled}
+
+
 @app.post("/agent/jobs/{jid}/result")
 async def agent_result(jid: str, request: Request, error: str = "", tenant=Depends(auth)):
     """A runner reports a finished local job: raw zip of its .qwatch dir as the body (engine
@@ -499,7 +545,14 @@ def _has_report(job):
 
 
 @app.get("/runs/{jid}")
-def get_run(jid: str, tenant=Depends(auth)):
+def get_run(jid: str, if_none_match: str = Header(None), tenant=Depends(auth)):
+    """The run panel's whole payload: status, cost, and `cases[]` — the planned set with live
+    per-case statuses (§8.3).
+
+    Guarded by an ETag because the dashboard polls this every 2s and a matrix run is 50-150 case
+    objects. Statuses change IN PLACE, so `?since_case=` (which only handles appends) would be the
+    wrong tool: a changed tick re-sends the whole list, and the many ticks where nothing moved
+    cost a 304 with no body at all."""
     job = db.get_job(jid, tenant["id"])  # tenant-scoped: no cross-tenant reads
     if not job:
         raise HTTPException(404, "run not found")
@@ -507,9 +560,15 @@ def get_run(jid: str, tenant=Depends(auth)):
     # has_report costs a stat() and execution costs a repo read: detail-only, because the list and
     # the aggregate poll must not pay either per row. has_report stops the evidence panel from
     # framing a 404, and execution is what tells a blank local run apart from a stalled hosted one.
-    return {**{k: job[k] for k in PUBLIC_JOB_FIELDS},
+    body = {**{k: job[k] for k in PUBLIC_JOB_FIELDS},
             "has_report": _has_report(job),
-            "execution": repo["execution"] if repo else "hosted"}
+            "execution": repo["execution"] if repo else "hosted",
+            "cases": worker.read_cases(tenant["id"], jid, job["run_dir"])}
+    payload = json.dumps(body, default=str)
+    etag = '"' + hashlib.sha256(payload.encode()).hexdigest()[:32] + '"'
+    if if_none_match and etag in [t.strip() for t in if_none_match.split(",")]:
+        return Response(status_code=304, headers={"ETag": etag})
+    return Response(payload, media_type="application/json", headers={"ETag": etag})
 
 
 MAX_LOG_CHUNK = 512_000  # bytes per response; a first poll on a huge log must not ship all of it

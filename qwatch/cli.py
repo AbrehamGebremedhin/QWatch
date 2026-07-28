@@ -7,7 +7,7 @@ from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
 from datetime import datetime
 from pathlib import Path
 
-from . import browser, config, history, llm, notify, planner, report, runner
+from . import browser, config, history, llm, notify, planner, progress, report, runner
 
 
 def main():
@@ -169,6 +169,8 @@ def _run_cases(args, cfg, run_dir, known):
     past_runs = history.load()
     results, spent, done = {}, 0.0, 0
     queue = deque(enumerate(cases))
+    # the full planned set, watchable from outside the process while the run is still going
+    prog = progress.Progress(run_dir, cases)
     # feed the pool case by case: once the run's metered cost crosses the cap we stop
     # submitting, let the in-flight ones finish, and skip the rest (tier budget guard)
     with ThreadPoolExecutor(max_workers=workers) as ex:
@@ -177,6 +179,7 @@ def _run_cases(args, cfg, run_dir, known):
         def fill():
             while queue and len(pending) < workers and not stop:
                 i, c = queue.popleft()
+                prog.start(c["id"])
                 pending[ex.submit(runner.run_case_with_retry, c, cfg, run_dir)] = i
 
         fill()
@@ -192,6 +195,7 @@ def _run_cases(args, cfg, run_dir, known):
                     r["known"] = known[r["id"]]
                 if r["status"] == "new failure" and history.last_green(past):
                     r["last_green"] = history.last_green(past)
+                prog.resolve(r)
                 tries = f", try {r['attempts']}" if r.get("attempts", 1) > 1 else ""
                 print(f"[{done}/{len(cases)}] {r['id']}: {r['verdict'].upper()}{report.tags(r)} ({r['duration']}s{tries}) — {r['reason']}")
                 if cost_cap and spent >= cost_cap:
@@ -200,6 +204,7 @@ def _run_cases(args, cfg, run_dir, known):
 
     ran = [results[i] for i in sorted(results)]
     skipped = [c["id"] for _, c in queue]
+    prog.skip(skipped)
     if skipped:
         print(f"\n⚠️  Cost cap ${cost_cap} reached (${spent:.4f} spent) — {len(skipped)} case(s) skipped.")
     history.record(ran, run_dir.name, runner.repo_commit(cfg["target"]["repo"]))

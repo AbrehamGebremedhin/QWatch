@@ -5,6 +5,7 @@ import hashlib
 import hmac
 import io
 import json
+import time
 import zipfile
 
 import pytest
@@ -609,3 +610,160 @@ def test_run_detail_reports_report_availability_and_execution(client, tenant):
     jid = db.create_job(tid, "o/local", "http://localhost:3000", repo_id=rid)
     body = client.get(f"/runs/{jid}", headers=headers).json()
     assert body["has_report"] is False and body["execution"] == "local"
+
+
+# -- §8.3 cases[]: the verdict stream's data source ---------------------------
+
+def _write_progress(tid, jid, run_dir, cases):
+    d = (api.config.storage_root() / tid / jid / ".qwatch" / "runs" / run_dir)
+    d.mkdir(parents=True, exist_ok=True)
+    (d / "progress.json").write_text(json.dumps({"cases": cases}), encoding="utf-8")
+    return d
+
+
+def test_cases_carry_queued_and_running_rows_not_just_completions(client, tenant):
+    tid, _, headers = tenant
+    jid = db.create_job(tid, "o/a", "https://a.test")
+    db.update_job(jid, status="running")
+    _write_progress(tid, jid, "20260728-120000-000001", [
+        {"id": "login-works", "area": "auth", "title": "sign in", "status": "pass",
+         "duration_ms": 1200},
+        {"id": "coupon-applies", "area": "checkout", "title": "coupon", "status": "running",
+         "duration_ms": None},
+        {"id": "settings-save", "area": "account", "title": "prefs", "status": "queued",
+         "duration_ms": None},
+    ])
+    cases = client.get(f"/runs/{jid}", headers=headers).json()["cases"]
+    # the denominator is the whole point: 1 of 3, not "1 result so far"
+    assert len(cases) == 3
+    assert [c["status"] for c in cases] == ["pass", "running", "queued"]
+
+
+def test_a_finished_run_reads_the_richer_results_json(client, tenant):
+    tid, _, headers = tenant
+    jid = db.create_job(tid, "o/a", "https://a.test")
+    run_dir = api.config.storage_root() / tid / jid / ".qwatch" / "runs" / "20260728-120000-000002"
+    run_dir.mkdir(parents=True)
+    (run_dir / "results.json").write_text(json.dumps({"results": [
+        {"id": "coupon-applies", "area": "checkout", "title": "coupon", "verdict": "fail",
+         "status": "new failure", "duration": 3.4, "severity": "major",
+         "reason": "total unchanged", "actual": "still $40", "repro": ["add item", "apply CODE"],
+         "evidence": ["HTTP 500: POST /api/coupon"] * 50,
+         "steps": [{"huge": "x" * 5000}], "tokens": {"prompt": 9}}]}), encoding="utf-8")
+    db.update_job(jid, status="done", run_dir=str(run_dir))
+
+    case = client.get(f"/runs/{jid}", headers=headers).json()["cases"][0]
+    assert case["status"] == "fail" and case["severity"] == "major"
+    assert case["repro"] == ["add item", "apply CODE"]
+    assert len(case["evidence"]) == worker.EVIDENCE_LIMIT   # capped, not the whole transcript
+    assert "steps" not in case and "tokens" not in case     # the bulk never rides a 2s poll
+
+
+def test_flaky_is_read_off_the_classified_status(client, tenant):
+    tid, _, headers = tenant
+    jid = db.create_job(tid, "o/a", "https://a.test")
+    run_dir = api.config.storage_root() / tid / jid / ".qwatch" / "runs" / "r"
+    run_dir.mkdir(parents=True)
+    (run_dir / "results.json").write_text(json.dumps({"results": [
+        {"id": "x", "verdict": "fail", "status": "flaky", "duration": 1.0}]}), encoding="utf-8")
+    db.update_job(jid, status="done", run_dir=str(run_dir))
+    assert client.get(f"/runs/{jid}", headers=headers).json()["cases"][0]["status"] == "flaky"
+
+
+def test_run_detail_is_etagged_so_an_unchanged_tick_costs_no_body(client, tenant):
+    tid, _, headers = tenant
+    jid = db.create_job(tid, "o/a", "https://a.test")
+    db.update_job(jid, status="running")
+    _write_progress(tid, jid, "r1", [{"id": "a", "status": "running", "duration_ms": None}])
+
+    first = client.get(f"/runs/{jid}", headers=headers)
+    etag = first.headers["etag"]
+    again = client.get(f"/runs/{jid}", headers={**headers, "If-None-Match": etag})
+    assert again.status_code == 304 and again.content == b""
+
+    # a case moving in place must change the tag — statuses mutate, they don't append
+    _write_progress(tid, jid, "r1", [{"id": "a", "status": "pass", "duration_ms": 900}])
+    moved = client.get(f"/runs/{jid}", headers={**headers, "If-None-Match": etag})
+    assert moved.status_code == 200 and moved.headers["etag"] != etag
+
+
+def test_cases_never_ride_the_list_or_the_aggregate_poll(client, tenant):
+    tid, _, headers = tenant
+    jid = db.create_job(tid, "o/a", "https://a.test")
+    db.update_job(jid, status="running")
+    _write_progress(tid, jid, "r1", [{"id": "a", "status": "running"}] * 3)
+    assert "cases" not in client.get("/runs", headers=headers).json()["runs"][0]
+    assert "cases" not in client.get("/runs?status=running", headers=headers).json()["runs"][0]
+
+
+# -- §12 incremental agent upload, doubling as the §8.9 lease heartbeat -------
+
+def test_agent_progress_streams_cases_and_log_for_a_local_run(client, tenant):
+    tid, _, headers = tenant
+    rid = db.create_repo(tid, "o/local", "http://localhost:3000", execution="local")
+    jid = db.create_job(tid, "o/local", "http://localhost:3000", repo_id=rid)
+    db.update_job(jid, status="running")
+
+    r = client.post(f"/agent/jobs/{jid}/progress", headers=headers, json={
+        "run_dir": "20260728-120000-000003",
+        "progress": {"cases": [{"id": "a", "status": "running", "duration_ms": None},
+                               {"id": "b", "status": "queued", "duration_ms": None}]},
+        "log": "[1/2] a: starting\n"})
+    assert r.json() == {"ok": True, "cancelled": False}
+    assert db.get_job(jid)["last_heartbeat"]                      # the post IS the heartbeat
+
+    detail = client.get(f"/runs/{jid}", headers=headers).json()
+    assert [c["status"] for c in detail["cases"]] == ["running", "queued"]
+    log = client.get(f"/runs/{jid}/log", headers=headers).json()
+    assert log["log"] == "[1/2] a: starting\n"
+
+    # a second post appends to the log rather than replacing it
+    client.post(f"/agent/jobs/{jid}/progress", headers=headers,
+                json={"log": "[2/2] b: PASS\n"})
+    assert client.get(f"/runs/{jid}/log", headers=headers).json()["log"].count("\n") == 2
+
+
+def test_agent_progress_tells_the_runner_the_run_was_cancelled(client, tenant):
+    tid, _, headers = tenant
+    rid = db.create_repo(tid, "o/local", "http://localhost:3000", execution="local")
+    jid = db.create_job(tid, "o/local", "http://localhost:3000", repo_id=rid)
+    db.update_job(jid, status="cancelling")
+    assert client.post(f"/agent/jobs/{jid}/progress", headers=headers,
+                       json={"log": "x"}).json()["cancelled"] is True
+
+
+def test_agent_progress_refuses_a_run_dir_that_escapes_storage(client, tenant):
+    tid, _, headers = tenant
+    jid = db.create_job(tid, "o/a", "http://localhost:3000")
+    r = client.post(f"/agent/jobs/{jid}/progress", headers=headers, json={
+        "run_dir": "../../../evil", "progress": {"cases": [{"id": "a", "status": "queued"}]}})
+    assert r.status_code == 400
+
+
+def test_reaper_fails_a_local_run_whose_agent_went_quiet(client, tenant, monkeypatch):
+    tid, _, _ = tenant
+    monkeypatch.setenv("QWATCH_CLOUD_AGENT_LEASE_TTL", "60")
+    rid = db.create_repo(tid, "o/local", "http://localhost:3000", execution="local")
+    alive = db.create_job(tid, "o/local", "http://localhost:3000", repo_id=rid)
+    dead = db.create_job(tid, "o/local", "http://localhost:3000", repo_id=rid)
+    stopping = db.create_job(tid, "o/local", "http://localhost:3000", repo_id=rid)
+    db.update_job(alive, status="running", last_heartbeat=time.time())
+    db.update_job(dead, status="running", last_heartbeat=time.time() - 3600)
+    db.update_job(stopping, status="cancelling", last_heartbeat=time.time() - 3600)
+
+    assert sorted(worker.reap_stale_local_jobs()) == sorted([dead, stopping])
+    assert db.get_job(alive)["status"] == "running"
+    assert db.get_job(dead)["status"] == "failed"
+    assert db.get_job(dead)["error"] == "runner disconnected"
+    # an intentional stop stays out of the failure counts even when the agent never acknowledged it
+    assert db.get_job(stopping)["status"] == "cancelled"
+
+
+def test_reaper_leaves_hosted_runs_alone(client, tenant, monkeypatch):
+    tid, _, _ = tenant
+    monkeypatch.setenv("QWATCH_CLOUD_AGENT_LEASE_TTL", "60")
+    rid = db.create_repo(tid, "o/hosted", "https://a.test", execution="hosted")
+    jid = db.create_job(tid, "o/hosted", "https://a.test", repo_id=rid)
+    db.update_job(jid, status="running", last_heartbeat=time.time() - 3600)
+    assert worker.reap_stale_local_jobs() == []   # hosted has a watchdog; the lease is not for it
+    assert db.get_job(jid)["status"] == "running"

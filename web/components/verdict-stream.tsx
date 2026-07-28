@@ -38,11 +38,15 @@ export function RunStreamRow({
         {runCase.id}
       </span>
       <span className="shrink-0 font-mono text-[12px] text-bone-dim">
+        {/* a skipped case has no duration, and an empty cell reads as a rendering bug rather
+            than as an outcome — cost-cap skips are routine on the free tier (§2.1) */}
         {runCase.status === "running"
           ? "running…"
           : runCase.status === "queued"
             ? "queued"
-            : DUR(runCase.duration_ms)}
+            : runCase.status === "skip"
+              ? "not run"
+              : DUR(runCase.duration_ms)}
       </span>
     </button>
   );

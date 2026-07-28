@@ -70,18 +70,9 @@ export function EvidencePanel({
         </Field>
       ) : null}
 
-      {selected.shots?.length ? (
-        <Field label="Screenshot">
-          {/* eslint-disable-next-line @next/next/no-img-element -- the engine's own artifact,
-              served by the API; next/image would need a remote-pattern allowlist for nothing */}
-          <img
-            src={selected.shots[selected.shots.length - 1]}
-            alt={`Final screenshot for ${selected.id}`}
-            className="w-full rounded-[3px] border border-hairline"
-          />
-        </Field>
-      ) : null}
-
+      {/* ponytail: no screenshot here. The engine embeds every shot in report.html as a data URI,
+          so surfacing them separately would mean a whole artifact-serving endpoint to duplicate
+          what the "Full report" link already opens. Add one if evidence ever needs a shot inline. */}
       {consoleIssues.length || networkIssues.length ? (
         <Field label="Detected while running">
           <div className="flex gap-4 font-mono text-[12px]">
