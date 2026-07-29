@@ -4,6 +4,10 @@ LLM-powered QA bot: reads your app's codebase, writes a test plan, then drives a
 Chromium browser (Playwright) with DeepSeek to execute it against the live site, and
 sends the results wherever you want.
 
+Three pieces, in dependency order: the **engine** is this CLI and works entirely on its own;
+`cloud/` runs it multi-tenant behind auth; `web/` is the dashboard on top of that. Plans and
+history live in [ROADMAP.md](ROADMAP.md).
+
 ## Setup
 
 ```sh
@@ -33,6 +37,11 @@ uv run qwatch run --area checkout --changes "rewrote coupon validation to server
 Reports: `report.md` + `results.json` + screenshots always; add `"html"`, `"telegram"`,
 `"slack"`, `"discord"`, `"email"` to `channels` in qwatch.toml for more (secrets via env
 vars — see qwatch.toml.example). Edit `.qwatch/testplan.json` by hand freely; it's yours.
+
+A run dir also carries `progress.json`: the **full planned case set** written before anything
+executes, then mutated in place as each case moves queued → running → its verdict. `results.json`
+only lands at the end, so this is the file to watch (or tail) while a run is still going — it's
+what the dashboard's verdict stream reads, denominator and all.
 
 While planning, QWatch also writes `.qwatch/appnotes.md` — the operational behaviour it found
 in your code (rate limits, quotas, fire-and-forget endpoints, tolerated failures). Every run
@@ -79,8 +88,25 @@ uv run pytest        # browser/e2e tests auto-skip if chromium isn't installed
 a job queue, encrypted secrets, and SSRF-guarded targets — see [cloud/README.md](cloud/README.md).
 The engine stays a plain CLI; the service shells out to it.
 
-**Where it's going** (Phase 6 in [ROADMAP.md](ROADMAP.md)): a self-serve UI on top of this
-control plane — connect GitHub, pick a repo (or a local dev server via a `qwatch agent`
-runner), see the plan and select which areas to test, enable QA on each commit for the
-branches you choose, wire up your own chat/email channels, and manage the subscription. The
-engine doesn't change; the platform wraps it.
+## Dashboard
+
+`web/` is the console on top of that control plane — Next.js (App Router) + TypeScript +
+Tailwind + shadcn/ui. See [web/README.md](web/README.md) to run it, and
+[docs/frontend-plan.md](docs/frontend-plan.md) for the design direction and the build record
+(what each phase decided, and what only showed up once it was on screen).
+
+Connect GitHub, pick a repo, choose **hosted** (we drive a URL we can reach) or **local**, read
+the generated plan and toggle which areas run, arm **QA on commit** for the branches you choose —
+then watch a run resolve case by case, each verdict docking its evidence: reason, severity,
+console and network, portable repro steps. Plus notification channels, plan limits and billing,
+and runner tokens.
+
+```sh
+# a repo whose app only exists on localhost: run it on your own machine
+uv run qwatch agent --server https://api.qwatch.dev --token qw_… --path /path/to/repo
+```
+
+The agent claims that account's queued local runs and streams `progress.json` and log lines back
+as it goes, so a local run reads live in the dashboard exactly like a hosted one — and those posts
+double as its heartbeat, so a runner that dies is reported instead of leaving a run stuck at
+*running* forever.
