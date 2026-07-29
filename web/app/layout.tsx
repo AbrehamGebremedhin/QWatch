@@ -33,8 +33,8 @@ export default function RootLayout({ children }: { children: React.ReactNode }) 
   return (
     <html
       lang="en"
-      // dark is primary (§2.1); the theme toggle lands in phase 6
-      className={`dark ${mono.variable} ${display.variable} ${sans.variable} h-full antialiased`}
+      // next-themes stamps the theme class here before paint; dark is the default (§2.1)
+      className={`${mono.variable} ${display.variable} ${sans.variable} h-full antialiased`}
       suppressHydrationWarning
     >
       <body className="min-h-dvh flex flex-col">

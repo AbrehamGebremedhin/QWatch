@@ -80,12 +80,15 @@
   --bone: #14201f;
   --bone-dim: #5a6b6a;
   --hairline: #dad6cb;
-  --signal: #0e8fa7;
-  --signal-deep: #0b6e80;
-  --pass: #15803d;
+  /* Measured on real pixels, not picked by eye: the values the plan sketched came out at
+     3.4-4.5:1 on this canvas, and verdict chips are 11px text — small, so 4.5:1 is the bar.
+     These are the darkened pair. Dark-theme values were already clear. */
+  --signal: #0a7183;
+  --signal-deep: #06505e;
+  --pass: #166534;
   --fail: #be123c;
-  --flaky: #b45309;
-  --skip: #64748b;
+  --flaky: #92400e;
+  --skip: #475569;
   --primary: #14201f;
   --primary-foreground: #f4f2ec;
   --radius: 3px;

@@ -4,8 +4,8 @@ A design + build plan for the QWatch dashboard, now **in build** under [`web/`](
 Stack: **Next.js (App Router) + TypeScript + Tailwind + shadcn/ui + Framer Motion**, talking to
 the Phase 6 FastAPI backend ([docs/platform.md](platform.md)).
 
-> **Build log.** §11's phases are committed one at a time; §12's open decisions are resolved in
-> §13 at the bottom as each phase reaches them.
+> **Build log.** All six of §11's phases are built and committed one at a time; §12's open
+> decisions are resolved in §13 at the bottom, alongside what building each phase actually taught.
 
 > Tooling note — "Framer": read as the React animation library, which is now the independent
 > **`motion`** package (motion.dev). `framer-motion` still installs as a legacy alias; new work
@@ -702,6 +702,44 @@ a feature, not a result — so the flags are bone/bone-dim and the check/minus i
 **Deviation.** No runners *list*: there is no endpoint for connected agents (§8, "later"), so the
 page shows what actually exists — the token, the exact command, and the repositories set to run
 locally. Inventing a fake "1 runner online" from repo config would be worse than not showing one.
+
+### Phase 5 — the landing page ✅
+
+Coded in Next (§12), static apart from two client islands: the looping hero verdict stream and the
+pricing table. The hero is built from the console's own `VerdictChip` and `SignalTrace`, so the
+public page shows the actual product surface rather than an illustration of one; it is
+`aria-hidden` because a five-row loop repeating forever has nothing to offer a screen reader, and
+reduced motion gets the resolved state. Pricing reads `GET /tiers` — the enforcing table — so the
+page cannot promise something a run won't do. One section the plan didn't ask for: an honest "what
+it is not", because the audience §1 describes distrusts marketing bolted onto a dev product.
+
+### Phase 6 — polish and deferred chrome ✅
+
+**Contrast, measured rather than asserted.** §2.1 said "verify every pair before build" — so a
+script reads the computed tokens out of a real browser and computes WCAG ratios in both themes.
+Dark passed everywhere. **Light did not:** `--pass` 4.48, `--flaky` 4.49, `--skip` 4.25 and
+`--signal` 3.41 against `--ink`. Verdict chips are 11px — small text, so 4.5:1 is the bar — so the
+light palette's status colours and signal were darkened (`#166534`, `#92400e`, `#475569`,
+`#0a7183`). Every pair now clears 4.5:1 in both themes; the sketched values in §2.1 were close but
+not right, and only measuring showed it.
+
+**Reduced motion, verified on real pixels** rather than assumed: with `prefers-reduced-motion:
+reduce` the signal trace renders as a **static dashed rule** in `--signal` and the running chip
+stops pulsing — "live" stays legible, the motion is gone.
+
+**⌘K palette (§11.6), built last as planned** because it needed a data source the early phases
+lacked. It searches what the console has already loaded, so opening it costs no request. Building
+it surfaced a real defect: shadcn's generated `CommandDialog` is only the dialog shell and does
+**not** open a cmdk context, so `CommandInput` crashed on `store.subscribe` — its children have to
+be wrapped in `Command`. Its `rounded-xl!` also outranks the radius token, so the palette overrides
+it back to 3px.
+
+**Theme toggle** on `next-themes`, dark as the default rather than the system preference (§2.1:
+dark is primary). **Skip link** verified as the first tab stop on `/app`.
+
+**Route transitions** live in one `app/app/template.tsx` — a template re-mounts on every navigation
+within `/app`, which is the hook a directional crossfade needs — instead of each page animating
+itself. `motion` reads `prefers-reduced-motion` on its own.
 
 ### Phase 1 deviations from §11.1 worth naming `SignalTrace` is written but **not wired into any view**;
 §11.1 is right that tuning it against nothing is wasted, so it lands in phase 2 against real run

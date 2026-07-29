@@ -13,6 +13,8 @@ import {
 } from "lucide-react";
 import { Sheet, SheetContent, SheetTitle, SheetTrigger } from "@/components/ui/sheet";
 import { Button } from "@/components/ui/button";
+import { CommandPalette } from "@/components/command-palette";
+import { ThemeToggle } from "@/components/theme-toggle";
 import { cn } from "@/lib/utils";
 import { useAccount } from "@/lib/queries";
 
@@ -67,11 +69,14 @@ function NavList({ onNavigate }: { onNavigate?: () => void }) {
 function AccountFooter() {
   const { data } = useAccount();
   return (
-    <div className="mt-auto border-t border-hairline px-3 py-3">
-      <div className="truncate font-mono text-[11px] text-bone-dim">
-        {data?.github_login ?? "—"}
+    <div className="mt-auto flex items-center gap-2 border-t border-hairline px-3 py-3">
+      <div className="min-w-0 flex-1">
+        <div className="truncate font-mono text-[11px] text-bone-dim">
+          {data?.github_login ?? "—"}
+        </div>
+        <div className="eyebrow mt-1 text-[10px]">{data?.tier ?? "…"} plan</div>
       </div>
-      <div className="eyebrow mt-1 text-[10px]">{data?.tier ?? "…"} plan</div>
+      <ThemeToggle />
     </div>
   );
 }
@@ -80,6 +85,15 @@ export function AppShell({ children }: { children: React.ReactNode }) {
   const [open, setOpen] = useState(false);
   return (
     <div className="flex min-h-dvh flex-col lg:flex-row">
+      {/* §9 — a keyboard user must be able to skip the rail on every page */}
+      <a
+        href="#main"
+        className="sr-only focus:not-sr-only focus:absolute focus:top-2 focus:left-2 focus:z-50 focus:rounded-[3px] focus:bg-bone focus:px-3 focus:py-2 focus:font-display focus:text-[13px] focus:text-ink"
+      >
+        Skip to content
+      </a>
+      <CommandPalette />
+
       {/* ≥1024px: the persistent console rail */}
       <aside className="hidden w-56 shrink-0 flex-col border-r border-hairline bg-ink-raised lg:flex">
         <Wordmark />
@@ -109,7 +123,9 @@ export function AppShell({ children }: { children: React.ReactNode }) {
         </Sheet>
       </header>
 
-      <main className="min-w-0 flex-1">{children}</main>
+      <main id="main" className="min-w-0 flex-1">
+        {children}
+      </main>
     </div>
   );
 }

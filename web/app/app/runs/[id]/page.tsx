@@ -3,7 +3,6 @@
 import Link from "next/link";
 import { useParams } from "next/navigation";
 import { useState } from "react";
-import { motion } from "motion/react";
 import { CircleSlash, Loader2, RadioTower } from "lucide-react";
 import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
@@ -42,16 +41,10 @@ export default function RunPage() {
   }
 
   return (
-    // §3 route change: forward navigation lands with a short directional crossfade. Not the
-    // shared-element morph — see §13, View Transitions are still experimental in the pinned Next.
-    <motion.div
-      initial={{ opacity: 0, y: 4 }}
-      animate={{ opacity: 1, y: 0 }}
-      transition={{ duration: 0.22, ease: "easeOut" }}
-      // desktop is a fixed instrument panel: each region scrolls itself, the page never does.
-      // Below lg it stacks and the page scrolls normally (§10).
-      className="flex min-h-dvh flex-col lg:h-dvh lg:min-h-0 lg:overflow-hidden"
-    >
+    // desktop is a fixed instrument panel: each region scrolls itself, the page never does.
+    // Below lg it stacks and the page scrolls normally (§10). The route crossfade lives in
+    // app/app/template.tsx, so it isn't re-declared per page.
+    <div className="flex min-h-dvh flex-col lg:h-dvh lg:min-h-0 lg:overflow-hidden">
       <header className="shrink-0">
         <div className="flex flex-wrap items-center gap-x-5 gap-y-2 px-4 py-3 lg:px-6">
           <div className="flex items-baseline gap-2">
@@ -174,7 +167,7 @@ export default function RunPage() {
         gap={log.data?.gap}
         className="shrink-0 lg:h-[30%] lg:min-h-44"
       />
-    </motion.div>
+    </div>
   );
 }
 
