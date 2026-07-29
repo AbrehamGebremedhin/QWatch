@@ -110,3 +110,63 @@ The agent claims that account's queued local runs and streams `progress.json` an
 as it goes, so a local run reads live in the dashboard exactly like a hosted one — and those posts
 double as its heartbeat, so a runner that dies is reported instead of leaving a run stuck at
 *running* forever.
+
+## Run it all locally
+
+Two long-running processes: the API on `:8000` and the dashboard on `:3000`.
+
+> **Use `localhost` for both, never `127.0.0.1`.** The session cookie is host-scoped and cookies
+> ignore the port, so one `localhost` cookie covers `:3000` and `:8000` — but `127.0.0.1` is a
+> different host to the cookie jar, and mixing the two means every request comes back `401`.
+>
+> Shell syntax below is `sh`. In PowerShell, `export A=b` is `$env:A = "b"`.
+
+**1 — the API** (terminal 1). `uv sync` here also installs the engine (editable), which is what
+the worker shells out to.
+
+```sh
+cd cloud
+uv sync
+uv run playwright install chromium                              # only needed to execute real runs
+
+export QWATCH_CLOUD_SECRET_KEY=$(uv run qwatch-cloud gen-key)   # keep it: it decrypts everything
+export QWATCH_CLOUD_LLM_KEY=sk-...                              # DeepSeek; runs cost real money
+export QWATCH_CLOUD_CORS_ORIGINS=http://localhost:3000          # credentialed CORS: no wildcard
+export QWATCH_CLOUD_DASHBOARD_URL=http://localhost:3000/app     # where login lands
+export QWATCH_CLOUD_ALLOW_PRIVATE=1                             # dev only: lets runs hit your own localhost
+
+uv run qwatch-cloud init-db
+uv run qwatch-cloud serve                                       # http://localhost:8000
+```
+
+**2 — the dashboard** (terminal 2):
+
+```sh
+cd web
+cp .env.example .env.local     # NEXT_PUBLIC_API_URL=http://localhost:8000
+npm install
+npm run dev                    # http://localhost:3000
+```
+
+**3 — get logged in.** Real login is a GitHub App install, which is a lot of setup before you can
+even look at the dashboard — so for local work mint a session directly (same shell as the API, so
+it sees `QWATCH_CLOUD_SECRET_KEY`):
+
+```sh
+cd cloud
+uv run qwatch-cloud dev-login --login you --tier pro   # prints a qw_session cookie to paste
+```
+
+That signs an ordinary session with the server's own key — running it already requires the key, so
+it grants nothing an operator doesn't have. Paste the printed cookie into DevTools → Application →
+Cookies for `http://localhost:3000` (`domain: localhost`, `path: /`) and open `/app`. For the real
+flow instead, register a GitHub App and set its env vars — see [cloud/README.md](cloud/README.md).
+
+**4 — connect something.** In the dashboard: *Connect a repository* → **Local** →
+`http://localhost:3000` (or whatever your app is), then mint a runner token on **Runners** and
+start the agent in that repo. Hosted targets need a URL the API can actually reach, and
+`QWATCH_CLOUD_ALLOW_PRIVATE=1` above is what lets a hosted target point at your own machine —
+never set it in production.
+
+Note that `GET /github/repos` will fail without a real GitHub App; the connect form falls back to
+typing `owner/name` by hand, which is all a local run needs.

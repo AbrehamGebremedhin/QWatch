@@ -25,7 +25,7 @@ GET /runs/{id}/report   ◀── report.html (auth-gated)
   tenant can read another's jobs.
 - **`github.py`** — GitHub App: user login (OAuth), app-JWT → installation tokens for
   private-repo reads / issue filing, webhook signature verification.
-- **`__main__.py`** — operator CLI: `gen-key`, `init-db`, `add-tenant`, `serve`.
+- **`__main__.py`** — operator CLI: `gen-key`, `init-db`, `add-tenant`, `dev-login`, `serve`.
 
 ## Self-serve onboarding (GitHub App)
 
@@ -92,6 +92,10 @@ uv run qwatch-cloud serve
 curl -XPOST localhost:8000/runs -H "Authorization: Bearer qw_..." \
   -H 'content-type: application/json' -d '{"repo":"owner/name","url":"https://staging.acme.com"}'
 ```
+
+To drive the dashboard locally without registering a GitHub App, `qwatch-cloud dev-login` signs an
+ordinary session with this server's own key and prints the cookie to set. Full walkthrough
+(API + dashboard together): [Run it all locally](../README.md#run-it-all-locally).
 
 ## Plan tiers
 
