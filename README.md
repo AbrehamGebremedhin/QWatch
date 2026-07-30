@@ -1,11 +1,11 @@
 # QWatch
 
-LLM-powered QA bot: reads your app's codebase, writes a test plan, then drives a real
+LLM-powered Quality Assurance bot: reads your app's codebase, writes a test plan, then drives a real
 Chromium browser (Playwright) with DeepSeek to execute it against the live site, and
 sends the results wherever you want.
 
 Three pieces, in dependency order: the **engine** is this CLI and works entirely on its own;
-`cloud/` runs it multi-tenant behind auth; `web/` is the dashboard on top of that. Plans and
+`cloud/` runs it multi-tenant bQehind auth; `web/` is the dashboard on top of that. Plans and
 history live in [ROADMAP.md](ROADMAP.md).
 
 ## Setup
