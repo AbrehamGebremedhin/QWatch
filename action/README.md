@@ -1,0 +1,108 @@
+# QWatch Action
+
+The CI-first execution path from `docs/ASSESSMENT.md` §7 and `docs/IMPL-3-PHASED-PLAN.md` Stage 2:
+the engine runs on your own CI, against your own preview URL, with your own repository secrets.
+`.qwatch/` — the plan, the history, the known-issues ledger — lives and is committed in your
+repository. The control plane never sees it, and never needs to.
+
+This directory is the CI-specific layer on top of the engine (`qwatch/`), in the same relationship
+`cloud/` has to it: it shells out to the `qwatch` CLI and never imports its internals, so it can
+move to its own repository later without a code change.
+
+## What it does
+
+1. Installs `qwatch` and its Playwright browser.
+2. Resolves the URL to test — an explicit `target-url` input, a `target-url-template` with
+   `{repo}`/`{pr}`/`{sha}` substitution, or (opt-in) polling GitHub's `deployment_status` for the
+   ref being tested.
+3. If no `.qwatch/testplan.json` is committed yet, runs `qwatch plan` and posts a neutral Check
+   Run asking you to review and commit the plan — the first run proposes, it never silently starts
+   grading against a plan nobody has seen.
+4. Otherwise runs `qwatch run`. On a pull request this adds `--history-only-read`
+   (`docs/IMPL-2-BLOCKING-DEFECTS.md` 2C): a PR's results are classified against the committed
+   history, but never written back to it — that write belongs to default-branch runs only, which
+   commit the updated `history.json` with a `[skip ci]` marker so it doesn't trigger itself.
+5. Posts one Check Run (pass/fail/neutral) and updates a single PR comment in place across pushes
+   — never appends a second one.
+6. A pull request from a fork is a silent no-op: no Check Run, no PR comment, no attempt to read a
+   secret. This matches the read-only `GITHUB_TOKEN` and secret-withholding GitHub itself applies
+   to fork PRs under the default `pull_request` trigger — it isn't a workaround for that model,
+   it's just not fighting it.
+
+## Example workflow
+
+```yaml
+name: QWatch
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: write    # only used by default-branch runs, to commit history.json back
+  checks: write
+  pull-requests: write
+
+jobs:
+  qwatch:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: true   # needed for the default-branch history commit
+
+      # Point this at wherever your own deploy step publishes a preview URL —
+      # target-url-template or wait-for-deployment are the alternatives to a literal value.
+      - uses: <path-to-this-action>
+        with:
+          target-url: ${{ steps.deploy.outputs.preview_url }}
+          llm-api-key: ${{ secrets.DEEPSEEK_API_KEY }}
+```
+
+`<path-to-this-action>` is deliberately not filled in: this action currently lives inside the
+`qwatch` engine repository (`action/`), not published as its own marketplace listing. Point it at
+this directory with `uses: ./action` from a workflow in the same repo, or `uses: owner/qwatch@ref`
++ `with: { }` if `action.yml` is moved to a repo root, whichever your fork ends up doing — see
+"Not done here" below.
+
+## Inputs
+
+| Input | Required | Default | Notes |
+|---|---|---|---|
+| `llm-api-key` | yes | — | The secret value; env var name is `llm-api-key-env` |
+| `llm-api-key-env` | no | `DEEPSEEK_API_KEY` | Must match your `qwatch.toml`'s `[llm] api_key_env` |
+| `target-url` | no | `""` | Wins over the template and deployment_status |
+| `target-url-template` | no | `""` | `{repo}`, `{pr}`, `{sha}` placeholders |
+| `wait-for-deployment` | no | `false` | Poll `deployment_status` for this ref when neither URL input is set |
+| `github-token` | no | `${{ github.token }}` | Needs `checks: write` + `pull-requests: write`; default-branch history commits also need `contents: write` |
+| `qwatch-version` | no | `""` (latest) | Pin with `pip install qwatch==X.Y.Z` |
+
+## Not done here
+
+This is the CI **technical** scope of Stage 2 — the parts that are pure engineering and reversible.
+Three things the phased plan bundles into the same stage are explicitly **not** part of this
+change, because they are one-way business/distribution decisions that belong to whoever owns the
+project, not to an autonomous coding pass:
+
+- **Publishing `qwatch` to PyPI.** `action.yml` assumes `pip install qwatch` resolves — it will not
+  until that publish happens. Point `qwatch-version` at a pre-release, or vendor the engine, until
+  it does.
+- **Choosing an open-source licence and making the repository public.** `docs/ASSESSMENT.md` §7
+  and this stage's rationale (§"Why open source lands here") argue for it, but licence choice and
+  visibility are the repository owner's call.
+- **Registering a real GitHub App / marketplace listing**, and moving this directory to its own
+  repository (`qwatch-ai/qwatch-action` in the plan's own example naming — a placeholder, not a
+  claim that such an org exists).
+
+The 60-day market gate in `docs/IMPL-3-PHASED-PLAN.md` Stage 2 obviously can't be evaluated by a
+coding pass either — it needs the above to happen first, then real installs.
+
+## Test
+
+Unit tests cover preview-URL resolution, Check-Run/PR-comment upsert semantics (fake HTTP
+transport, no network), fork-PR detection, and the bootstrap/PR/default-branch orchestration
+branches in `main.py` (subprocess and GitHub calls faked, same style as `cloud/tests/test_worker.py`):
+
+```sh
+uv run pytest action/tests
+```

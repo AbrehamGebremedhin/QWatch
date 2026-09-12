@@ -1,0 +1,69 @@
+name: "QWatch"
+description: >
+  AI QA agent: reads your repo, plans a test suite, and runs it against a live URL —
+  posting a Check Run and a PR comment with severity-rated, evidence-backed failures.
+branding:
+  icon: "eye"
+  color: "purple"
+
+inputs:
+  github-token:
+    description: "Token used to post the Check Run and PR comment. Defaults to the workflow's own GITHUB_TOKEN."
+    required: false
+    default: ${{ github.token }}
+  llm-api-key:
+    description: "API key value for your qwatch.toml's [llm] provider."
+    required: true
+  llm-api-key-env:
+    description: "The env var name your qwatch.toml's [llm] api_key_env expects. Defaults to the engine's own default, DEEPSEEK_API_KEY."
+    required: false
+    default: "DEEPSEEK_API_KEY"
+  target-url:
+    description: "Explicit URL to test. Wins over target-url-template and deployment_status."
+    required: false
+    default: ""
+  target-url-template:
+    description: "URL template with {repo}, {pr}, {sha} placeholders, e.g. https://{pr}.preview.example.com"
+    required: false
+    default: ""
+  wait-for-deployment:
+    description: "If true and neither target-url nor target-url-template is set, poll for a successful deployment_status on this ref and use its environment URL."
+    required: false
+    default: "false"
+  qwatch-version:
+    description: "Version spec for `pip install qwatch==...`. Empty installs the latest release."
+    required: false
+    default: ""
+
+runs:
+  using: "composite"
+  steps:
+    - name: Set up Python
+      uses: actions/setup-python@v5
+      with:
+        python-version: "3.12"
+
+    - name: Install qwatch and its browser
+      shell: bash
+      env:
+        QWATCH_VERSION: ${{ inputs.qwatch-version }}
+      run: |
+        if [ -n "$QWATCH_VERSION" ]; then
+          python -m pip install --quiet "qwatch==$QWATCH_VERSION"
+        else
+          python -m pip install --quiet qwatch
+        fi
+        python -m playwright install --with-deps chromium
+
+    - name: Run QWatch
+      shell: bash
+      working-directory: ${{ github.workspace }}
+      env:
+        GITHUB_TOKEN: ${{ inputs.github-token }}
+        INPUT_GITHUB_TOKEN: ${{ inputs.github-token }}
+        INPUT_TARGET_URL: ${{ inputs.target-url }}
+        INPUT_TARGET_URL_TEMPLATE: ${{ inputs.target-url-template }}
+        INPUT_WAIT_FOR_DEPLOYMENT: ${{ inputs.wait-for-deployment }}
+      run: |
+        export "${{ inputs.llm-api-key-env }}"="${{ inputs.llm-api-key }}"
+        python "${{ github.action_path }}/entrypoint.py"

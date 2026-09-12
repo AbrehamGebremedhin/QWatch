@@ -82,6 +82,13 @@ run. The report lists which URL paths were exercised.
 uv run pytest        # browser/e2e tests auto-skip if chromium isn't installed
 ```
 
+## CI (GitHub Action)
+
+`action/` runs QWatch in your own CI against a pull request's preview URL, posting a Check Run
+and one PR comment (updated in place) with severity-rated, evidence-backed failures — `.qwatch/`
+stays committed in your repository, never uploaded to a control plane. See
+[action/README.md](action/README.md).
+
 ## Cloud
 
 `cloud/` is a multi-tenant SaaS wrapper (FastAPI) that runs this CLI per tenant behind auth,

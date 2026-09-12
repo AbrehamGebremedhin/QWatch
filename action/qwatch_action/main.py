@@ -1,0 +1,159 @@
+"""Entrypoint the composite action calls. Orchestrates: resolve the preview URL, ensure a plan
+exists (bootstrap on a fresh repo), run the engine, report to the PR (Check Run + comment), and
+commit history.json back on default-branch runs. Fork PRs degrade to a silent, neutral no-op — no
+write access is attempted and no secret is read, matching the read-only token GitHub itself hands
+out for them under the default `pull_request` trigger (docs/IMPL-3-PHASED-PLAN.md Stage 2 gate).
+
+The engine (`qwatch/`) knows nothing about GitHub — this package is the CI-specific layer on top
+of it, the same relationship `cloud/` has to the engine: shells out to the CLI, never imports its
+internals, so the two can move independently."""
+
+import json
+import os
+import subprocess
+import sys
+import tomllib
+from pathlib import Path
+
+from . import github_api, preview, report
+
+QWATCH_TOML = Path("qwatch.toml")
+CI_TOML = Path(".qwatch/ci.toml")
+PLAN_PATH = Path(".qwatch/testplan.json")
+HISTORY_PATH = Path(".qwatch/history.json")
+CHECK_NAME = "QWatch"
+
+
+def _env(name, default=""):
+    return os.environ.get(name, default)
+
+
+def _load_event():
+    path = _env("GITHUB_EVENT_PATH")
+    if not path or not Path(path).exists():
+        return {}
+    return json.loads(Path(path).read_text(encoding="utf-8"))
+
+
+def _toml_value(v):
+    if isinstance(v, bool):
+        return "true" if v else "false"
+    if isinstance(v, (int, float)):
+        return repr(v)
+    if isinstance(v, list):
+        return "[" + ", ".join(_toml_value(x) for x in v) + "]"
+    return '"' + str(v).replace("\\", "\\\\").replace('"', '\\"') + '"'
+
+
+def write_ci_config(target_url, toml_path=QWATCH_TOML, out_path=CI_TOML):
+    """Layer just the target URL over the committed qwatch.toml into a gitignored scratch file —
+    the committed config (LLM, matrix, hooks, auth) stays the single source of truth; only the
+    per-PR preview URL is ever different from what's checked in."""
+    cfg_text = toml_path.read_text(encoding="utf-8") if toml_path.exists() else ""
+    cfg = tomllib.loads(cfg_text) if cfg_text else {}
+    cfg.setdefault("target", dict(cfg.get("target", {})))
+    cfg["target"]["url"] = target_url
+    out_path.parent.mkdir(parents=True, exist_ok=True)
+    lines = []
+    for section, body in cfg.items():
+        lines.append(f"[{section}]")
+        lines += [f"{k} = {_toml_value(v)}" for k, v in body.items()]
+        lines.append("")
+    out_path.write_text("\n".join(lines), encoding="utf-8")
+    return out_path
+
+
+def _run_qwatch(*args, config_path):
+    return subprocess.run(["qwatch", "-c", str(config_path), *args])
+
+
+def commit_history(branch, history_path=HISTORY_PATH, run=subprocess.run):
+    """Default-branch runs only: commit the updated history.json with a [skip ci] marker, using
+    the workflow's own token (already configured as the git remote credential by actions/checkout
+    with persist-credentials). A failed commit — protected branch, no write permission — must
+    never fail the build; history is valuable, not critical."""
+    if not history_path.exists():
+        return
+    run(["git", "config", "user.name", "qwatch[bot]"])
+    run(["git", "config", "user.email", "qwatch-bot@users.noreply.github.com"])
+    run(["git", "add", str(history_path)])
+    if run(["git", "diff", "--cached", "--quiet"]).returncode == 0:
+        return  # nothing changed
+    if run(["git", "commit", "-m", "qwatch: update run history [skip ci]"]).returncode != 0:
+        print("[qwatch-action] history commit failed — continuing without it")
+        return
+    if run(["git", "push", "origin", f"HEAD:{branch}"]).returncode != 0:
+        print("[qwatch-action] history push failed (protected branch?) — continuing without it")
+
+
+def main(argv=None):
+    event_name = _env("GITHUB_EVENT_NAME")
+    event = _load_event()
+    repo = _env("GITHUB_REPOSITORY")
+    sha = _env("GITHUB_SHA")
+    token = _env("INPUT_GITHUB_TOKEN") or _env("GITHUB_TOKEN")
+    is_pr = event_name in ("pull_request", "pull_request_target")
+
+    if is_pr and github_api.is_fork_pr(event):
+        print("[qwatch-action] fork PR — skipping: no write access and no secrets by GitHub's "
+              "own design for this trigger. Use pull_request_target with care if you need this.")
+        return 0
+
+    pr = event.get("pull_request") or {}
+    pr_number = str(pr.get("number") or "")
+    branch = (event.get("repository") or {}).get("default_branch") or _env("GITHUB_REF_NAME")
+
+    deployment_url_fn = None
+    if _env("INPUT_WAIT_FOR_DEPLOYMENT") == "true" and token and repo:
+        ref = pr.get("head", {}).get("sha") or sha
+        deployment_url_fn = lambda: github_api.latest_deployment_url(repo, token, ref)
+
+    try:
+        target_url = preview.resolve(
+            target_url=_env("INPUT_TARGET_URL"), template=_env("INPUT_TARGET_URL_TEMPLATE"),
+            repo=repo, pr_number=pr_number, sha=sha, deployment_url_fn=deployment_url_fn)
+    except preview.NoPreviewUrlError as e:
+        print(f"[qwatch-action] {e}")
+        return 1
+
+    cfg_path = write_ci_config(target_url)
+
+    if not PLAN_PATH.exists():
+        # first run in this repo: there's nothing to execute yet, only something to propose —
+        # human-in-the-loop planning (docs/ASSESSMENT.md §7), not a silent first commit
+        rc = _run_qwatch("plan", config_path=cfg_path).returncode
+        if token and repo and sha:
+            github_api.upsert_check_run(
+                repo, sha, token, CHECK_NAME, "completed",
+                conclusion="neutral" if rc == 0 else "failure",
+                title="QWatch — plan generated" if rc == 0 else "QWatch — plan failed",
+                summary=("No test plan was committed yet, so this run generated one at "
+                        "`.qwatch/testplan.json`. Review it, commit it, and QWatch will execute "
+                        "it starting with the next run.") if rc == 0
+                        else "Generating the test plan failed — see the workflow log.")
+        return rc
+
+    run_args = ["run", "--history-only-read"] if is_pr else ["run"]
+    rc = _run_qwatch(*run_args, config_path=cfg_path).returncode
+
+    runs = sorted(Path(".qwatch/runs").glob("*/results.json"))
+    data = json.loads(runs[-1].read_text(encoding="utf-8")) if runs else {"results": []}
+    conclusion = report.conclusion_for(data)
+    summary = report.format_comment(data, target_url)
+
+    if token and repo and sha:
+        github_api.upsert_check_run(repo, sha, token, CHECK_NAME, "completed",
+                                    conclusion=conclusion, title=f"QWatch — {conclusion}",
+                                    summary=summary)
+    if token and repo and pr_number:
+        github_api.upsert_pr_comment(repo, pr_number, token, summary)
+    if not is_pr and branch:
+        commit_history(branch)
+
+    if rc == 3:
+        return 0  # a stopped run (expired session) is not a build failure
+    return 0 if conclusion != "failure" else 1
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))
