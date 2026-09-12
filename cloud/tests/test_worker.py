@@ -303,3 +303,32 @@ def test_execute_job_marks_auth_expired_status(monkeypatch):
     job = db.get_job(jid)
     assert job["status"] == "auth_expired"
     assert "expired" in job["error"].lower()
+
+
+# -- §IMPL-5 5.7: single source of classification -----------------------------
+
+def test_cases_from_results_reads_classification_verbatim_never_recomputes(tmp_path):
+    """The dashboard's per-case status is a projection of the engine's own `status` field into
+    a 3-state badge (pass/fail/flaky) — it must never independently derive new-failure/
+    still-failing/recovered logic. 'flaky' passes through exactly because the engine said so,
+    not because worker.py re-ran history.classify()."""
+    path = tmp_path / "results.json"
+    path.write_text(json.dumps({"results": [
+        {"id": "a", "verdict": "fail", "status": "still failing (3 runs)"},
+        {"id": "b", "verdict": "fail", "status": "flaky"},
+        {"id": "c", "verdict": "pass", "status": "recovered"},
+        {"id": "d", "verdict": "fail"},  # no status at all — still resolves from verdict alone
+    ]}), encoding="utf-8")
+    cases = worker._cases_from_results(path)
+    by_id = {c["id"]: c["status"] for c in cases}
+    assert by_id == {"a": "fail", "b": "flaky", "c": "pass", "d": "fail"}
+
+
+def test_cloud_package_has_no_classification_logic_of_its_own():
+    """Static guard: no module under cloud/qwatch_cloud/ should define its own flake/regression
+    classifier — that logic belongs to the engine's committed history.json (docs/IMPL-2 2A/2C),
+    and the lens renders it, never recomputes it."""
+    src_dir = Path(worker.__file__).parent
+    for py_file in src_dir.glob("*.py"):
+        text = py_file.read_text(encoding="utf-8")
+        assert "def classify(" not in text, f"classification logic found in {py_file.name}"

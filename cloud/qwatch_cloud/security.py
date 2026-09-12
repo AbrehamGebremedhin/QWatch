@@ -64,6 +64,25 @@ def read_session(cookie, max_age=None):
         return None
 
 
+# -- signed report links (the lens serves customer-authored HTML) -------------
+# §IMPL-3 stage 3 / docs/IMPL-1-CUTS-AND-HOLDS.md hold B.1. A report link needs to work when
+# pasted into Slack or a PR comment — for someone with no dashboard session at all — and opening
+# one directly (not sandboxed in the dashboard's iframe) must never carry the account's session
+# cookie into untrusted, customer-authored HTML. The signed token is the only credential; it
+# proves "authorized to view this one run's report until it expires," nothing more.
+
+def sign_report_token(jid):
+    return Fernet(config.secret_key()).encrypt(jid.encode()).decode()
+
+
+def read_report_token(token, jid, max_age):
+    try:
+        decrypted = Fernet(config.secret_key()).decrypt(token.encode(), ttl=max_age).decode()
+    except Exception:
+        return False
+    return decrypted == jid
+
+
 # -- api keys (store only the hash) -------------------------------------------
 
 def new_api_key():

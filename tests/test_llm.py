@@ -35,7 +35,7 @@ def test_stale_tool_results_elided_but_recent_kept():
              for i in range(6)]
     llm._elide_stale(msgs)
     tools = [m for m in msgs if m["role"] == "tool"]
-    assert all("elided — superseded" in m["content"] for m in tools[:-llm.KEEP_FULL])
+    assert all("elided" in m["content"] for m in tools[:-llm.KEEP_FULL])
     assert all(len(m["content"]) > 5000 for m in tools[-llm.KEEP_FULL:])  # current pages intact
     assert [m["tool_call_id"] for m in tools] == [str(i) for i in range(6)]  # ids preserved
 
@@ -44,6 +44,46 @@ def test_short_tool_results_left_alone():
     msgs = [{"role": "tool", "tool_call_id": str(i), "content": "filled"} for i in range(6)]
     llm._elide_stale(msgs)
     assert all(m["content"] == "filled" for m in msgs)
+
+
+# -- §IMPL-5 5.1: structured residue instead of blind truncation --------------
+
+SNAPSHOT = ("URL: https://x/checkout\nTITLE: Checkout\n"
+           "- heading \"Checkout\" [level=1]\n"
+           "- textbox \"Card number\"\n"
+           "- button \"Pay\"\n"
+           + "- text \"padding to push this past the 300-char elision threshold \n" + "x" * 300
+           + "\nISSUES DETECTED:\nHTTP 500: POST /api/checkout")
+
+
+def test_elide_keeps_url_title_and_issues_verbatim():
+    out = llm._elide_tool_result(SNAPSHOT)
+    assert out.startswith("URL: https://x/checkout\nTITLE: Checkout\n")
+    assert "ISSUES DETECTED:\nHTTP 500: POST /api/checkout" in out
+
+
+def test_elide_summarizes_the_tree_as_an_element_count_not_a_character_prefix():
+    out = llm._elide_tool_result(SNAPSHOT)
+    assert "4 interactive element(s)" in out
+    assert "Card number" not in out  # the raw tree text is gone, not truncated mid-word
+    assert "x" * 50 not in out       # the padding is gone too
+
+
+def test_elide_falls_back_gracefully_without_a_url_header():
+    body = "some non-snapshot tool result\n" + "x" * 400
+    out = llm._elide_tool_result(body)
+    assert "elided" in out and "x" * 50 not in out
+
+
+def test_elide_stale_uses_the_structured_residue_end_to_end():
+    msgs = [{"role": "tool", "tool_call_id": str(i), "content": SNAPSHOT} for i in range(6)]
+    llm._elide_stale(msgs)
+    tools = [m for m in msgs if m["role"] == "tool"]
+    for m in tools[:-llm.KEEP_FULL]:
+        assert m["content"].startswith("URL: https://x/checkout")
+        assert "4 interactive element(s)" in m["content"]
+    for m in tools[-llm.KEEP_FULL:]:
+        assert m["content"] == SNAPSHOT  # untouched
 
 
 def test_retry_json_restates_a_malformed_reply():

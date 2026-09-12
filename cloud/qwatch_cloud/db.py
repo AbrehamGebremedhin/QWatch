@@ -62,6 +62,14 @@ MIGRATIONS = [
     "alter table repos add column init_script text default ''",
     "alter table repos add column hook_setup text default ''",
     "alter table repos add column hook_teardown text default ''",
+    # §IMPL-3 stage 3 (the lens) — a job now records how it was produced: 'hosted'/'local'
+    # (platform-dispatched) or 'ci' (ingested from a CI run the platform never drove). NULL on
+    # pre-existing rows falls back to the repo's own execution setting in the API layer.
+    "alter table jobs add column source text",
+    # opt-in per repo: file a GitHub issue per new failure ingested from CI, using the App's
+    # installation token — the engine's own [issues] config does this too, but only if the
+    # customer's own CI token has issues:write, which most default workflows don't grant.
+    "alter table repos add column auto_file_issues integer default 0",
 ]
 
 
@@ -192,12 +200,12 @@ def expired_local_jobs(ttl):
             "and coalesce(j.last_heartbeat, j.created) < ?", (cutoff,))]
 
 
-def create_job(tenant_id, repo, url, repo_id=None, commit_sha=None):
+def create_job(tenant_id, repo, url, repo_id=None, commit_sha=None, source=None, status="queued"):
     jid = uuid.uuid4().hex
     with connect() as c:
-        c.execute("insert into jobs(id,tenant_id,repo,url,repo_id,commit_sha,status,created) "
-                  "values(?,?,?,?,?,?,?,?)",
-                  (jid, tenant_id, repo, url, repo_id, commit_sha, "queued", time.time()))
+        c.execute("insert into jobs(id,tenant_id,repo,url,repo_id,commit_sha,source,status,created) "
+                  "values(?,?,?,?,?,?,?,?,?)",
+                  (jid, tenant_id, repo, url, repo_id, commit_sha, source, status, time.time()))
     return jid
 
 
@@ -274,6 +282,16 @@ def list_repos(tenant_id):
     with connect() as c:
         return [dict(r) for r in
                 c.execute("select * from repos where tenant_id=? order by created", (tenant_id,))]
+
+
+def get_repo_by_full_name(tenant_id, full_name):
+    """A tenant's own repo by GitHub full_name — how CI ingestion (§IMPL-3 stage 3) finds or
+    auto-creates the repo a result belongs to, since the Action knows its own GITHUB_REPOSITORY
+    but nothing about the platform's internal repo id."""
+    with connect() as c:
+        r = c.execute("select * from repos where tenant_id=? and full_name=?",
+                      (tenant_id, full_name)).fetchone()
+    return dict(r) if r else None
 
 
 def repos_by_full_name(full_name):

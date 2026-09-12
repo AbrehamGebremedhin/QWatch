@@ -66,6 +66,9 @@ def test_evidence_captured_and_surfaced(b, tools):
     out = tools["goto"]("/err.html") + tools["wait"](0.5)
     assert any("console error: boom" in e for e in b.evidence)
     assert any("HTTP 404" in e and "missing-endpoint" in e for e in b.evidence)
-    assert "ISSUES DETECTED" in out
-    # already-reported evidence is not repeated in later snapshots
-    assert "ISSUES DETECTED" not in tools["snapshot"]()
+    assert "ISSUES DETECTED:" in out
+    # §IMPL-5 5.2 — already-reported evidence isn't re-listed verbatim in a later snapshot, but a
+    # one-line recap keeps it in view rather than vanishing once "new" is no longer true
+    later = tools["snapshot"]()
+    assert "ISSUES DETECTED (recap):" in later
+    assert "console error: boom" not in later  # the old lines themselves aren't repeated

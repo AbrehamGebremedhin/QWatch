@@ -163,6 +163,46 @@ def test_report_404_before_run_finishes(client, tenant, monkeypatch):
     assert client.get(f"/runs/{jid}/report", headers=headers).status_code == 404
 
 
+# -- §IMPL-3 stage 3 / hold B.1: signed report links ---------------------------
+
+def test_report_redirects_to_a_signed_token_url(client, tenant, tmp_path):
+    tid, _, headers = tenant
+    jid = db.create_job(tid, "r", "https://x.example.com")
+    (tmp_path / "report.html").write_text("<html>ok</html>", encoding="utf-8")
+    db.update_job(jid, status="done", run_dir=str(tmp_path))
+    r = client.get(f"/runs/{jid}/report", headers=headers, follow_redirects=False)
+    assert r.status_code in (302, 307)
+    assert r.headers["location"].startswith(f"/reports/{jid}?token=")
+
+
+def test_report_token_works_with_no_session_or_bearer_at_all(client, tenant, tmp_path):
+    tid, _, headers = tenant
+    jid = db.create_job(tid, "r", "https://x.example.com")
+    (tmp_path / "report.html").write_text("<html>ok</html>", encoding="utf-8")
+    db.update_job(jid, status="done", run_dir=str(tmp_path))
+    location = client.get(f"/runs/{jid}/report", headers=headers, follow_redirects=False).headers["location"]
+    r = client.get(location)  # no Authorization header, no cookie
+    assert r.status_code == 200 and "ok" in r.text
+    assert "sandbox" in r.headers["content-security-policy"]
+
+
+def test_report_token_rejects_wrong_run_id(client, tenant, tmp_path):
+    tid, _, headers = tenant
+    jid = db.create_job(tid, "r", "https://x.example.com")
+    (tmp_path / "report.html").write_text("<html>ok</html>", encoding="utf-8")
+    db.update_job(jid, status="done", run_dir=str(tmp_path))
+    location = client.get(f"/runs/{jid}/report", headers=headers, follow_redirects=False).headers["location"]
+    token = location.split("token=")[1]
+    other_jid = db.create_job(tid, "r", "https://x.example.com")
+    assert client.get(f"/reports/{other_jid}?token={token}").status_code == 403
+
+
+def test_report_token_rejects_garbage_token(client, tenant):
+    tid, _, _ = tenant
+    jid = db.create_job(tid, "r", "https://x.example.com")
+    assert client.get(f"/reports/{jid}?token=not-a-real-token").status_code == 403
+
+
 # -- 6.A: repos (connect / configure / plan / run) ----------------------------
 
 def test_connect_hosted_repo_and_list(client, tenant, monkeypatch):
@@ -565,6 +605,189 @@ def test_agent_result_blocks_zip_slip(client, tenant):
     r = client.post(f"/agent/jobs/{jid}/result", content=_zip_with({"../evil.txt": "pwned"}),
                     headers={**headers, "Content-Type": "application/zip"})
     assert r.status_code == 400
+
+
+# -- §IMPL-5 5.6: ingest hardening ---------------------------------------------
+
+def test_agent_result_rejects_a_zip_bomb(client, tenant, monkeypatch):
+    tid, _, headers = tenant
+    rid = db.create_repo(tid, "o/local", "http://localhost:3000", execution="local")
+    jid = db.create_job(tid, "o/local", "http://localhost:3000", repo_id=rid)
+    db.update_job(jid, status="running")
+    monkeypatch.setattr(api, "MAX_TOTAL_UNCOMPRESSED_BYTES", 1000)  # cheap to trip in a test
+    huge = "x" * 5000
+    zbytes = _zip_with({".qwatch/runs/r/results.json": huge})
+    r = client.post(f"/agent/jobs/{jid}/result", content=zbytes,
+                    headers={**headers, "Content-Type": "application/zip"})
+    assert r.status_code == 400
+    # nothing partial was left behind in the persistent workdir
+    dest = api.config.storage_root() / tid / rid
+    assert not (dest / ".qwatch" / "runs" / "r" / "results.json").exists()
+
+
+def test_agent_result_rejects_too_many_entries(client, tenant, monkeypatch):
+    tid, _, headers = tenant
+    rid = db.create_repo(tid, "o/local", "http://localhost:3000", execution="local")
+    jid = db.create_job(tid, "o/local", "http://localhost:3000", repo_id=rid)
+    db.update_job(jid, status="running")
+    monkeypatch.setattr(api, "MAX_ENTRY_COUNT", 3)
+    zbytes = _zip_with({f"f{i}.txt": "x" for i in range(10)})
+    r = client.post(f"/agent/jobs/{jid}/result", content=zbytes,
+                    headers={**headers, "Content-Type": "application/zip"})
+    assert r.status_code == 400
+
+
+def test_agent_result_rejects_malformed_results_json(client, tenant):
+    tid, _, headers = tenant
+    rid = db.create_repo(tid, "o/local", "http://localhost:3000", execution="local")
+    jid = db.create_job(tid, "o/local", "http://localhost:3000", repo_id=rid)
+    db.update_job(jid, status="running")
+    zbytes = _zip_with({".qwatch/runs/r/results.json": "not json at all {"})
+    r = client.post(f"/agent/jobs/{jid}/result", content=zbytes,
+                    headers={**headers, "Content-Type": "application/zip"})
+    assert r.status_code == 400
+    assert db.get_job(jid)["status"] == "running"  # rejected cleanly, job row not corrupted
+
+
+def test_agent_result_rejects_implausible_cost(client, tenant):
+    tid, _, headers = tenant
+    rid = db.create_repo(tid, "o/local", "http://localhost:3000", execution="local")
+    jid = db.create_job(tid, "o/local", "http://localhost:3000", repo_id=rid)
+    db.update_job(jid, status="running")
+    zbytes = _zip_with({".qwatch/runs/r/results.json":
+                        json.dumps({"results": [{"id": "a", "cost": 999.0}]})})
+    r = client.post(f"/agent/jobs/{jid}/result", content=zbytes,
+                    headers={**headers, "Content-Type": "application/zip"})
+    assert r.status_code == 400
+
+
+def test_ingest_is_rate_limited_per_token(client, tenant, monkeypatch):
+    tid, _, headers = tenant
+    rid = db.create_repo(tid, "o/local", "http://localhost:3000", execution="local")
+    monkeypatch.setattr(api, "INGEST_RATE_LIMIT", 2)
+    for _ in range(2):
+        jid = db.create_job(tid, "o/local", "http://localhost:3000", repo_id=rid)
+        db.update_job(jid, status="running")
+        r = client.post(f"/agent/jobs/{jid}/result", content=b"",
+                        headers={**headers, "Content-Type": "application/zip"})
+        assert r.status_code == 200
+    jid = db.create_job(tid, "o/local", "http://localhost:3000", repo_id=rid)
+    db.update_job(jid, status="running")
+    r = client.post(f"/agent/jobs/{jid}/result", content=b"",
+                    headers={**headers, "Content-Type": "application/zip"})
+    assert r.status_code == 429
+
+
+# -- §IMPL-3 stage 3: CI ingestion ("the lens") ---------------------------------
+
+def _ingest_token(client, headers, scope="ingest", repo_id=None):
+    body = {"name": "action", "scope": scope}
+    if repo_id:
+        body["repo_id"] = repo_id
+    return client.post("/tokens", json=body, headers=headers).json()["token"]
+
+
+def test_ingest_auto_connects_an_unknown_repo(client, tenant):
+    _, _, headers = tenant
+    key = _ingest_token(client, headers)
+    ih = {"Authorization": f"Bearer {key}"}
+    r = client.post("/ingest?full_name=o/newrepo&target_url=https://x.example.com&commit_sha=abc",
+                    content=b"", headers=ih)
+    assert r.status_code == 200 and r.json()["status"] == "done"
+    repos = client.get("/repos", headers=headers).json()["repos"]
+    assert repos[0]["full_name"] == "o/newrepo" and repos[0]["execution"] == "ci"
+
+
+def test_ingest_unknown_repo_without_target_url_rejected(client, tenant):
+    _, _, headers = tenant
+    key = _ingest_token(client, headers)
+    r = client.post("/ingest?full_name=o/newrepo", content=b"",
+                    headers={"Authorization": f"Bearer {key}"})
+    assert r.status_code == 400
+
+
+def test_ingest_reuses_the_existing_repo_by_full_name(client, tenant, monkeypatch):
+    _resolves_public(monkeypatch)
+    tid, _, headers = tenant
+    rid = client.post("/repos", json={"full_name": "o/r", "target_url": "https://x.example.com"},
+                      headers=headers).json()["id"]
+    key = _ingest_token(client, headers)
+    r = client.post("/ingest?full_name=o/r&commit_sha=abc", content=b"",
+                    headers={"Authorization": f"Bearer {key}"})
+    assert r.status_code == 200
+    runs = client.get("/runs", headers=headers).json()["runs"]
+    assert runs[0]["repo_id"] == rid and runs[0]["commit_sha"] == "abc"
+
+
+def test_ingest_token_scoped_to_a_repo_cannot_post_for_another(client, tenant, monkeypatch):
+    _resolves_public(monkeypatch)
+    _, _, headers = tenant
+    rid = client.post("/repos", json={"full_name": "o/r", "target_url": "https://x.example.com"},
+                      headers=headers).json()["id"]
+    client.post("/repos", json={"full_name": "o/other", "target_url": "https://y.example.com"},
+               headers=headers)
+    key = _ingest_token(client, headers, repo_id=rid)
+    r = client.post("/ingest?full_name=o/other", content=b"",
+                    headers={"Authorization": f"Bearer {key}"})
+    assert r.status_code == 403
+
+
+def test_ingest_marks_error_query_param_failed(client, tenant, monkeypatch):
+    _resolves_public(monkeypatch)
+    _, _, headers = tenant
+    client.post("/repos", json={"full_name": "o/r", "target_url": "https://x.example.com"},
+               headers=headers)
+    key = _ingest_token(client, headers)
+    r = client.post("/ingest?full_name=o/r&error=build%20failed", content=b"",
+                    headers={"Authorization": f"Bearer {key}"})
+    assert r.status_code == 200 and r.json()["status"] == "failed"
+
+
+def test_ingest_reads_status_verbatim_never_recomputes(client, tenant, monkeypatch):
+    """§IMPL-5 5.7 — the lens renders `status` as received; it must never derive its own."""
+    _resolves_public(monkeypatch)
+    _, _, headers = tenant
+    client.post("/repos", json={"full_name": "o/r", "target_url": "https://x.example.com"},
+               headers=headers)
+    key = _ingest_token(client, headers)
+    zbytes = _zip_with({
+        ".qwatch/runs/20260101-000000/results.json": json.dumps(
+            {"results": [{"id": "a", "verdict": "fail", "status": "flaky", "cost": 0.01}]}),
+    })
+    jid = client.post("/ingest?full_name=o/r", content=zbytes,
+                      headers={"Authorization": f"Bearer {key}",
+                               "Content-Type": "application/zip"}).json()["id"]
+    cases = client.get(f"/runs/{jid}", headers=headers).json()["cases"]
+    assert cases[0]["status"] == "flaky"  # exactly what the engine wrote, not recomputed
+
+
+def test_ingest_files_issues_and_posts_slack_for_new_failures(client, tenant, monkeypatch):
+    _resolves_public(monkeypatch)
+    tid, _, headers = tenant
+    with db.connect() as c:
+        c.execute("update tenants set github_installation_id=? where id=?", ("999", tid))
+    rid = client.post("/repos", json={"full_name": "o/r", "target_url": "https://x.example.com"},
+                      headers=headers).json()["id"]
+    client.patch(f"/repos/{rid}", json={"auto_file_issues": 1}, headers=headers)
+    key = _ingest_token(client, headers)
+
+    filed = []
+    monkeypatch.setattr(api.issues, "file_new_failures",
+                        lambda inst_id, full_name, fails: filed.append((inst_id, full_name, fails)))
+    slacked = []
+    monkeypatch.setattr(api.channels_mod, "send_slack",
+                        lambda account_id, tier, text: slacked.append(text))
+
+    zbytes = _zip_with({
+        ".qwatch/runs/20260101-000000/results.json": json.dumps(
+            {"results": [{"id": "a", "verdict": "fail", "status": "new failure",
+                         "reason": "500 on submit", "cost": 0.01}]}),
+    })
+    r = client.post("/ingest?full_name=o/r", content=zbytes,
+                    headers={"Authorization": f"Bearer {key}", "Content-Type": "application/zip"})
+    assert r.status_code == 200
+    assert filed and filed[0][2][0]["id"] == "a"
+    assert slacked and "a" in slacked[0]
 
 
 # -- dashboard-facing additions (frontend plan §8.1, §8.5, §8.6) --------------

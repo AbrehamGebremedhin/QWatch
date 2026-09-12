@@ -208,6 +208,24 @@ function SettingsTab({ repo, armedIsLive }: { repo: Repo; armedIsLive: boolean }
         ]}
       />
 
+      <div className="overflow-hidden rounded-[3px] border border-hairline bg-ink-raised">
+        <div className="flex items-center gap-4 p-4">
+          <Switch
+            checked={!!repo.auto_file_issues}
+            onCheckedChange={(v) => save({ auto_file_issues: v ? 1 : 0 }, "Auto-file issues")}
+            aria-label="Auto-file issues"
+          />
+          <div className="min-w-0">
+            <div className="font-display text-[13px] font-medium">Auto-file issues</div>
+            <p className="mt-0.5 text-[13px] text-bone-dim">
+              File a GitHub issue for each new failure ingested from CI — deduped against ones
+              already open. Applies to runs the lens ingests, independent of whatever your own
+              CI workflow&apos;s <code className="font-mono">qwatch.toml</code> does.
+            </p>
+          </div>
+        </div>
+      </div>
+
       <AuthSection repo={repo} />
       <InitScriptSection repo={repo} />
     </div>

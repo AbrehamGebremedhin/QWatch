@@ -145,6 +145,101 @@ def test_default_branch_run_commits_history(tmp_path, monkeypatch):
     assert history_commits == ["main"]
 
 
+def test_lens_upload_fires_when_configured(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    (tmp_path / ".qwatch").mkdir()
+    (tmp_path / ".qwatch" / "testplan.json").write_text("[]", encoding="utf-8")
+    (tmp_path / "qwatch.toml").write_text('[target]\nrepo = "."\nurl = "http://x/"\n',
+                                          encoding="utf-8")
+    monkeypatch.setenv("GITHUB_EVENT_NAME", "push")
+    monkeypatch.setenv("GITHUB_REPOSITORY", "o/r")
+    monkeypatch.setenv("GITHUB_SHA", "abc123")
+    monkeypatch.setenv("INPUT_TARGET_URL", "https://staging.example.com")
+    monkeypatch.setenv("INPUT_LENS_URL", "https://api.example.com")
+    monkeypatch.setenv("INPUT_LENS_TOKEN", "ingest-tok")
+
+    def fake_run(*args, config_path):
+        rd = tmp_path / ".qwatch" / "runs" / "20260101-000000"
+        rd.mkdir(parents=True)
+        (rd / "results.json").write_text(json.dumps({"results": [{"id": "a", "verdict": "pass"}]}),
+                                         encoding="utf-8")
+        return NS(returncode=0)
+
+    monkeypatch.setattr(main_mod, "_run_qwatch", fake_run)
+    monkeypatch.setattr(main_mod.github_api, "upsert_check_run", lambda *a, **kw: None)
+    monkeypatch.setattr(main_mod.github_api, "upsert_pr_comment", lambda *a, **kw: None)
+    monkeypatch.setattr(main_mod, "commit_history", lambda *a, **kw: None)
+    uploads = []
+    monkeypatch.setattr(main_mod.lens, "zip_qwatch_dir", lambda qdir: b"zip")
+    monkeypatch.setattr(main_mod.lens, "upload",
+                        lambda url, token, full_name, sha, data: uploads.append((url, token, full_name, sha)))
+
+    assert main_mod.main() == 0
+    assert uploads == [("https://api.example.com", "ingest-tok", "o/r", "abc123")]
+
+
+def test_lens_upload_skipped_without_both_inputs(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    (tmp_path / ".qwatch").mkdir()
+    (tmp_path / ".qwatch" / "testplan.json").write_text("[]", encoding="utf-8")
+    (tmp_path / "qwatch.toml").write_text('[target]\nrepo = "."\nurl = "http://x/"\n',
+                                          encoding="utf-8")
+    monkeypatch.setenv("GITHUB_EVENT_NAME", "push")
+    monkeypatch.setenv("GITHUB_REPOSITORY", "o/r")
+    monkeypatch.setenv("GITHUB_SHA", "abc123")
+    monkeypatch.setenv("INPUT_TARGET_URL", "https://staging.example.com")
+    monkeypatch.setenv("INPUT_LENS_URL", "https://api.example.com")  # token missing
+
+    def fake_run(*args, config_path):
+        rd = tmp_path / ".qwatch" / "runs" / "20260101-000000"
+        rd.mkdir(parents=True)
+        (rd / "results.json").write_text(json.dumps({"results": [{"id": "a", "verdict": "pass"}]}),
+                                         encoding="utf-8")
+        return NS(returncode=0)
+
+    monkeypatch.setattr(main_mod, "_run_qwatch", fake_run)
+    monkeypatch.setattr(main_mod.github_api, "upsert_check_run", lambda *a, **kw: None)
+    monkeypatch.setattr(main_mod.github_api, "upsert_pr_comment", lambda *a, **kw: None)
+    monkeypatch.setattr(main_mod, "commit_history", lambda *a, **kw: None)
+    monkeypatch.setattr(main_mod.lens, "upload", lambda *a, **kw: pytest.fail("should not upload"))
+
+    assert main_mod.main() == 0
+
+
+def test_lens_upload_failure_does_not_fail_the_build(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    (tmp_path / ".qwatch").mkdir()
+    (tmp_path / ".qwatch" / "testplan.json").write_text("[]", encoding="utf-8")
+    (tmp_path / "qwatch.toml").write_text('[target]\nrepo = "."\nurl = "http://x/"\n',
+                                          encoding="utf-8")
+    monkeypatch.setenv("GITHUB_EVENT_NAME", "push")
+    monkeypatch.setenv("GITHUB_REPOSITORY", "o/r")
+    monkeypatch.setenv("GITHUB_SHA", "abc123")
+    monkeypatch.setenv("INPUT_TARGET_URL", "https://staging.example.com")
+    monkeypatch.setenv("INPUT_LENS_URL", "https://api.example.com")
+    monkeypatch.setenv("INPUT_LENS_TOKEN", "ingest-tok")
+
+    def fake_run(*args, config_path):
+        rd = tmp_path / ".qwatch" / "runs" / "20260101-000000"
+        rd.mkdir(parents=True)
+        (rd / "results.json").write_text(json.dumps({"results": [{"id": "a", "verdict": "pass"}]}),
+                                         encoding="utf-8")
+        return NS(returncode=0)
+
+    monkeypatch.setattr(main_mod, "_run_qwatch", fake_run)
+    monkeypatch.setattr(main_mod.github_api, "upsert_check_run", lambda *a, **kw: None)
+    monkeypatch.setattr(main_mod.github_api, "upsert_pr_comment", lambda *a, **kw: None)
+    monkeypatch.setattr(main_mod, "commit_history", lambda *a, **kw: None)
+
+    def boom(*a, **kw):
+        raise OSError("lens unreachable")
+
+    monkeypatch.setattr(main_mod.lens, "zip_qwatch_dir", lambda qdir: b"zip")
+    monkeypatch.setattr(main_mod.lens, "upload", boom)
+
+    assert main_mod.main() == 0  # the CI check already ran; a lens outage is a degradation, not a failure
+
+
 def test_auth_expired_run_does_not_fail_the_build(tmp_path, monkeypatch):
     monkeypatch.chdir(tmp_path)
     (tmp_path / ".qwatch").mkdir()

@@ -34,6 +34,14 @@ inputs:
     description: "Version spec for `pip install qwatch==...`. Empty installs the latest release."
     required: false
     default: ""
+  lens-url:
+    description: "Optional: base URL of a QWatch Cloud control plane to upload this run's .qwatch/ to (Stage 3, 'the lens') for cross-run history, trends and issue-filing. Leave unset to run standalone."
+    required: false
+    default: ""
+  lens-token:
+    description: "An ingest-scoped token (POST /tokens, scope=ingest) for the account lens-url points at. Required if lens-url is set."
+    required: false
+    default: ""
 
 runs:
   using: "composite"
@@ -64,6 +72,8 @@ runs:
         INPUT_TARGET_URL: ${{ inputs.target-url }}
         INPUT_TARGET_URL_TEMPLATE: ${{ inputs.target-url-template }}
         INPUT_WAIT_FOR_DEPLOYMENT: ${{ inputs.wait-for-deployment }}
+        INPUT_LENS_URL: ${{ inputs.lens-url }}
+        INPUT_LENS_TOKEN: ${{ inputs.lens-token }}
       run: |
         export "${{ inputs.llm-api-key-env }}"="${{ inputs.llm-api-key }}"
         python "${{ github.action_path }}/entrypoint.py"

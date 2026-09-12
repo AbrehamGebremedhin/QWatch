@@ -52,3 +52,23 @@ def test_api_key_hash_and_verify():
     h = security.hash_key(key)
     assert h != key and security.verify_key(key, h)
     assert not security.verify_key("qw_wrong", h)
+
+
+def test_report_token_round_trips_and_is_scoped_to_the_run():
+    token = security.sign_report_token("run-1")
+    assert security.read_report_token(token, "run-1", max_age=60)
+    assert not security.read_report_token(token, "run-2", max_age=60)  # a different run's id
+
+
+def test_report_token_expires(monkeypatch):
+    import time
+    token = security.sign_report_token("run-1")
+    real_time = time.time()
+    # Fernet's own ttl check reads time.time() internally; fast-forward past both the max_age
+    # and its ~60s clock-skew tolerance rather than sleeping for real in a test
+    monkeypatch.setattr(time, "time", lambda: real_time + 3600)
+    assert not security.read_report_token(token, "run-1", max_age=60)
+
+
+def test_report_token_rejects_garbage():
+    assert not security.read_report_token("not-a-real-token", "run-1", max_age=60)

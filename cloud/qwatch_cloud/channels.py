@@ -7,6 +7,8 @@ The engine already sends telegram/slack/discord (qwatch/notify.py); this just su
 the config it reads."""
 
 import json
+import urllib.error
+import urllib.request
 
 from . import db, security, tiers
 
@@ -38,3 +40,27 @@ def resolve(account_id, tier):
         if secret:
             env[SECRET_ENV[kind]] = secret
     return names, notify, env
+
+
+def send_slack(account_id, tier, text, post=None):
+    """Post text to the account's configured Slack webhook, if any and if the tier allows it —
+    used by the lens itself on ingestion (§IMPL-3 stage 3), independent of whatever the CI run's
+    own qwatch.toml did or didn't configure. Never raises: a notification failure must not fail
+    the ingest that triggered it."""
+    if "slack" not in set(tiers.get(tier).get("channels", [])):
+        return
+    webhook = next((security.decrypt(ch["secret_enc"]) for ch in db.list_channels(account_id)
+                    if ch["kind"] == "slack" and ch["secret_enc"]), None)
+    if not webhook:
+        return
+    _post = post or _post_json
+    try:
+        _post(webhook, {"text": text})
+    except Exception as ex:
+        print(f"[slack] failed: {ex}")
+
+
+def _post_json(url, payload):
+    req = urllib.request.Request(url, json.dumps(payload).encode(),
+                                 {"Content-Type": "application/json"})
+    urllib.request.urlopen(req, timeout=15).read()

@@ -28,6 +28,12 @@ move to its own repository later without a code change.
    secret. This matches the read-only `GITHUB_TOKEN` and secret-withholding GitHub itself applies
    to fork PRs under the default `pull_request` trigger — it isn't a workaround for that model,
    it's just not fighting it.
+7. **Optional:** if `lens-url` and `lens-token` are both set, uploads this run's `.qwatch/` to a
+   QWatch Cloud control plane afterwards (`docs/IMPL-3-PHASED-PLAN.md` Stage 3 — "the lens"), for
+   cross-run history/trends, auto-filed GitHub issues, and Slack notifications the control plane
+   adds on top of what a single CI run can show. A lens outage never fails the build — the Check
+   Run and PR comment already happened; losing the lens view for that one run is a degradation,
+   not a failure. Nothing here changes if you never set these two inputs.
 
 ## Example workflow
 
@@ -57,6 +63,9 @@ jobs:
         with:
           target-url: ${{ steps.deploy.outputs.preview_url }}
           llm-api-key: ${{ secrets.DEEPSEEK_API_KEY }}
+          # optional — see "the lens" below; omit both to run standalone
+          lens-url: https://api.your-qwatch-cloud.example.com
+          lens-token: ${{ secrets.QWATCH_INGEST_TOKEN }}
 ```
 
 `<path-to-this-action>` is deliberately not filled in: this action currently lives inside the
@@ -76,6 +85,8 @@ this directory with `uses: ./action` from a workflow in the same repo, or `uses:
 | `wait-for-deployment` | no | `false` | Poll `deployment_status` for this ref when neither URL input is set |
 | `github-token` | no | `${{ github.token }}` | Needs `checks: write` + `pull-requests: write`; default-branch history commits also need `contents: write` |
 | `qwatch-version` | no | `""` (latest) | Pin with `pip install qwatch==X.Y.Z` |
+| `lens-url` | no | `""` | Base URL of a QWatch Cloud control plane — "the lens" (Stage 3). Omit to run standalone |
+| `lens-token` | no | `""` | An `ingest`-scoped token (`POST /tokens`, `scope=ingest`) for the account `lens-url` points at. Required if `lens-url` is set |
 
 ## Not done here
 

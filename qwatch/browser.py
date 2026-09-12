@@ -99,7 +99,19 @@ class Browser:
         if len(tree) > SNAPSHOT_LIMIT:
             tree = tree[:SNAPSHOT_LIMIT] + "\n... (page truncated)"
         new, self._evi_seen = self.evidence[self._evi_seen:], len(self.evidence)
-        issues = "\nISSUES DETECTED:\n" + "\n".join(new) if new else ""
+        if new:
+            issues = "\nISSUES DETECTED:\n" + "\n".join(new)
+        elif self.evidence:
+            # §IMPL-5 5.2 — evidence is deduped per-session and shown once, so a 500 that fired
+            # two steps ago and never recurs would otherwise vanish from view by the time a
+            # broken state a few steps later needs explaining. Nothing NEW happened this snapshot,
+            # but the earlier evidence might still be exactly why. One line, cheap, and it puts the
+            # fact back in front of the model at the moment of judgment rather than relying on the
+            # model having restated it itself several turns back.
+            issues = (f"\nISSUES DETECTED (recap): {len(self.evidence)} earlier issue(s) this "
+                     f"session, most recent: {self.evidence[-1]}")
+        else:
+            issues = ""
         return f"URL: {self.page.url}\nTITLE: {self.page.title()}\n{tree}{issues}"
 
     def _locate(self, role, name):

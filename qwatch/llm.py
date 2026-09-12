@@ -64,16 +64,35 @@ def _elide_stale(msgs):
 
     The loop resends the whole transcript every step, and each browser tool result is a full
     page snapshot — so a 45-step test pays for ~45 snapshots on its final call alone, and cost
-    grows quadratically with depth. The model reasons off the CURRENT page; older snapshots are
-    dead weight. ponytail: keeping the last 3 was enough in practice — raise KEEP_FULL if a
-    test needs to compare against a page it saw earlier.
+    grows quadratically with depth. The model reasons off the CURRENT page; the raw tree is dead
+    weight once superseded. ponytail: keeping the last 3 was enough in practice — raise KEEP_FULL
+    if a test needs to compare against a page it saw earlier.
     """
     tools = [i for i, m in enumerate(msgs) if isinstance(m, dict) and m.get("role") == "tool"]
     for i in tools[:-KEEP_FULL]:
         body = msgs[i].get("content", "")
         if len(body) > 300:
-            msgs[i] = {**msgs[i],
-                       "content": body[:200] + f"\n... [{len(body)} chars elided — superseded]"}
+            msgs[i] = {**msgs[i], "content": _elide_tool_result(body)}
+
+
+def _elide_tool_result(body):
+    """A structured residue, not a blind character-count truncation (§IMPL-5 5.1). `URL:`/
+    `TITLE:` and any `ISSUES DETECTED` block are the parts a later step's judgment actually
+    references — "am I on the right page", "is there still an error" — and survive verbatim. The
+    accessibility tree between them is summarized as an interactive-element count: real content
+    a naive `body[:200]` prefix might or might not have happened to preserve, replaced by
+    something that is at least honest about how much was cut."""
+    lines = body.split("\n")
+    header = lines[:2] if len(lines) >= 2 and lines[0].startswith("URL:") else []
+    rest = lines[len(header):]
+    if "ISSUES DETECTED:" in rest:
+        idx = rest.index("ISSUES DETECTED:")
+        tree_lines, issues_block = rest[:idx], rest[idx:]
+    else:
+        tree_lines, issues_block = rest, []
+    elements = sum(1 for line in tree_lines if line.strip().startswith("-"))
+    summary = f"[page tree elided — {elements} interactive element(s); superseded by a later snapshot]"
+    return "\n".join(header + [summary] + issues_block)
 
 
 JSON_RETRY_SYSTEM = ("Your previous reply was supposed to be a single JSON value and could not "

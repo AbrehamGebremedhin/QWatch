@@ -15,10 +15,11 @@ import sys
 import tomllib
 from pathlib import Path
 
-from . import github_api, preview, report
+from . import github_api, lens, preview, report
 
 QWATCH_TOML = Path("qwatch.toml")
 CI_TOML = Path(".qwatch/ci.toml")
+QWATCH_DIR = Path(".qwatch")
 PLAN_PATH = Path(".qwatch/testplan.json")
 HISTORY_PATH = Path(".qwatch/history.json")
 CHECK_NAME = "QWatch"
@@ -150,9 +151,24 @@ def main(argv=None):
     if not is_pr and branch:
         commit_history(branch)
 
+    upload_to_lens(repo, sha if not is_pr else pr.get("head", {}).get("sha") or sha)
+
     if rc == 3:
         return 0  # a stopped run (expired session) is not a build failure
     return 0 if conclusion != "failure" else 1
+
+
+def upload_to_lens(full_name, commit_sha):
+    """Opt-in (§IMPL-3 stage 3): only fires if both lens inputs are set. A lens outage must not
+    fail a build that already got its Check Run and PR comment — this is a degradation
+    (no cross-run history/trends/issue-filing for this run), never a build failure."""
+    lens_url, token = _env("INPUT_LENS_URL"), _env("INPUT_LENS_TOKEN")
+    if not (lens_url and token):
+        return
+    try:
+        lens.upload(lens_url, token, full_name, commit_sha, lens.zip_qwatch_dir(QWATCH_DIR))
+    except Exception as e:
+        print(f"[qwatch-action] lens upload failed (continuing — the CI check already ran): {e}")
 
 
 if __name__ == "__main__":

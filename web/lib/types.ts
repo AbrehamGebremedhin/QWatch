@@ -12,7 +12,9 @@ export type RunStatus =
   // engine gave up early rather than reporting a wall of blocker-severity defects (§IMPL-2 2B.2)
   | "auth_expired";
 export type Verdict = "pass" | "fail" | "flaky" | "skip" | "running" | "queued";
-export type Execution = "hosted" | "local";
+// "ci" — ingested from the GitHub Action (§IMPL-3 stage 3, "the lens"); the platform never
+// dispatched it, so it's not "hosted" or "local" in the dispatch sense those two describe.
+export type Execution = "hosted" | "local" | "ci";
 export type Tier = "free" | "pro" | "max";
 
 export type Run = {
@@ -62,6 +64,8 @@ export type Repo = {
   /** §IMPL-2 2B.1 — derived facts only; the saved session itself never round-trips. */
   has_auth: boolean;
   auth_state_updated: number | null;
+  /** §IMPL-3 stage 3 — file a GitHub issue per new failure ingested from CI. */
+  auto_file_issues: number;
 };
 
 /** PATCH-only field: init_script is write-only, like the auth state, and never comes back on a

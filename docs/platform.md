@@ -85,6 +85,8 @@ On top of today's `POST /runs`, `GET /runs/{id}`, `GET /runs/{id}/report`
 | `POST/GET/DELETE /tokens` | scoped, named API tokens (`admin`\|`ingest`) — `docs/IMPL-4-DIVERGENCES.md` divergence 1 |
 | `PUT/DELETE /repos/{id}/auth` | per-repo Playwright session for hosted auth — write-only, `docs/IMPL-2-BLOCKING-DEFECTS.md` 2B.1 |
 | `GET /agent/jobs` (long-poll) · `POST /agent/jobs/{id}/result` | local runner dispatch + upload — interim, see 6.F |
+| `POST /ingest` | the Action's opt-in CI result upload — no dispatch, auto-connects the repo by `full_name` — `docs/IMPL-3-PHASED-PLAN.md` stage 3 ("the lens") |
+| `GET /runs/{id}/report` → redirect · `GET /reports/{id}?token=...` | signed, time-limited report link — no cookie/bearer needed on the second hop, since a report is customer-authored HTML served to whoever holds the link (Slack, an auto-filed issue) |
 | `POST /billing/checkout` · `POST /webhooks/stripe` | subscription → `accounts.tier` |
 
 All account-scoped, same as the existing tenant-scoped reads.
@@ -215,8 +217,7 @@ choose areas · QA per commit, hosted and local). Then 6.D/6.E polish and 6.G mo
 - **Durable queue / crash recovery** — **not applicable on the primary path**; the customer's CI
   is the queue. The in-process `queue.Queue` stays as-is; the upgrade path is named in
   [cloud/README.md](../cloud/README.md) for when stage 6 revives it.
-- **Signed report URLs** — **held**, revives once the control-plane "lens" (stage 3) serves
-  customer-authored HTML from a cookie-scoped origin.
+- **Signed report URLs** — ✅ shipped with stage 3's ingestion (`GET /reports/{id}?token=...`).
 - **Multi-provider LLM keys** — as in Phase 5's deferred list.
 
 ---
