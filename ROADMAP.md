@@ -13,6 +13,12 @@ any OpenAI-compatible LLM (COGS control).
 
 Effort: S = hours, M = a day or two, L = a week+.
 
+Status vocabulary, so a reader can tell these apart: **shipped** — built and exposed. **cut** —
+removed deliberately from the product and pricing surface; the row records why. **held** — left
+in the tree, unexposed, with a recorded condition for reviving it — not the same as "deferred"
+(which means still intended, just not yet built). Cut and hold rationale in detail:
+[docs/ASSESSMENT.md](docs/ASSESSMENT.md) §6, [docs/IMPL-1-CUTS-AND-HOLDS.md](docs/IMPL-1-CUTS-AND-HOLDS.md).
+
 ---
 
 ## Phase 0 — Housekeeping ✅ shipped
@@ -21,7 +27,7 @@ Effort: S = hours, M = a day or two, L = a week+.
 |---|------|--------|-------|
 | 0.1 | Fix README "Check" section — `test_llm.py`/`test_queue.py` are gone; it's `uv run pytest` | S | Doc drift from the pytest migration |
 | 0.2 | Plan-update id collision — if the update LLM moves a case to a new area, the old copy survives the merge (`planner.update`) | S | Dedupe merged plan by case id, new wins |
-| 0.3 | Email SMTP username hardcoded to `from_addr` (`notify.py`) | S | Optional `smtp_user` key, default `from_addr` |
+| 0.3 | Email SMTP username hardcoded to `from_addr` (`notify.py`) | S | Optional `smtp_user` key, default `from_addr`. **cut** — the whole email/SMTP channel was subsequently removed (`docs/IMPL-1-CUTS-AND-HOLDS.md` A.4): one more secret shape to custody for the channel no engineering team asked for. Slack + Discord + Telegram remain. |
 
 ## Phase 1 — Evidence & judgment (analyst-grade runs) ✅ shipped
 
@@ -52,21 +58,21 @@ regression flagging, and issue dedupe.
 
 | # | Item | Effort | Notes |
 |---|------|--------|-------|
-| 3.1 | **Exploratory mode** — `qwatch explore [--area]`: no script; the agent wanders the app hunting anomalies (dead links, console errors, error pages, stuck states), reports findings as bug candidates | M | Reuses `tool_loop` + Browser + Phase 1 evidence; competitors' headline feature |
+| 3.1 | **Exploratory mode** — `qwatch explore [--area]`: no script; the agent wanders the app hunting anomalies (dead links, console errors, error pages, stuck states), reports findings as bug candidates | M | **held** — the code stays and stays reachable from the CLI, but is folded into crawl-based planning rather than sold as a standalone mode/button; revives as a planning phase in `docs/IMPL-3-PHASED-PLAN.md` stage 4 (crawl-persisted route inventory) |
 | 3.2 | **Requirements ingestion** — planner also reads specs/user stories/acceptance criteria (docs dir, or pasted); each case links `requirement`; report shows a traceability matrix | M | Analysts test against requirements, not just code |
 | 3.3 | **Auto-file issues** — open a GitHub issue per *new* failure with the Phase 1 bug report; dedupe via the known-issues ledger; close-verify via retest | M | `gh`/REST; Jira later if customers pull |
 | 3.4 | **Release sign-off memo** — after a run, LLM writes a short QA summary: build health, defect trends vs last run, risk areas, ship/no-ship recommendation | S | One extra LLM call over history + results; the weekly quality summary a senior analyst owes the team |
 | 3.5 | **Plan review flow** — `qwatch plan --review` writes `testplan.proposed.json` and prints it, leaving the live plan untouched until you adopt it | S | Human-in-the-loop planning, CI-safe (non-interactive); no silent clobber of a curated plan |
 
-## Phase 4 — Coverage & matrix ✅ shipped (except 4.4, deferred)
+## Phase 4 — Coverage & matrix ✅ shipped (4.1 partial cut, 4.4 cut)
 
 | # | Item | Effort | Notes |
 |---|------|--------|-------|
-| 4.1 | **Browser/viewport matrix** ✅ — `[matrix] browsers × viewports`; multi-combo suffixes ids `@engine-viewport` so history/shots/reports stay per-variant | M | Single combo = unchanged bare ids |
+| 4.1 | **Browser/viewport matrix** — `[matrix] browsers × viewports`; multi-combo suffixes ids `@engine-viewport` so history/shots/reports stay per-variant | M | **partial cut** — viewports ✅ shipped (desktop/mobile genuinely change the accessibility tree); the multi-*engine* offering is **cut**: the agent reads an accessibility tree, not pixels, and Firefox/WebKit produce near-identical snapshots at 3x cost. Mechanism (`Browser(engine=...)`, `expand_matrix`) stays, only the configured engine set narrows to `["chromium"]` on every tier — reviving multi-engine is a one-line config change. |
 | 4.2 | **Coverage map** ✅ (partial) — report lists the unique URL paths a run exercised | M | Exercised-set only; the untested-routes *gap* needs a crawled route inventory to diff against — deferred until explore persists one |
-| 4.3 | **Accessibility scan** ✅ — `[browser] a11y = true`; native JS heuristic (missing alt / unlabelled controls / nameless buttons) surfaced as findings | M | Went dependency-free instead of vendoring 500KB axe-core + CDN/CSP risk; swap in axe if depth is needed |
-| 4.4 | **Visual regression** — baseline screenshots per step, pixel-diff on later runs, flag drift | L | **Deferred.** Baseline storage + per-step diff tolerance + a review/approve loop is a project on its own, and pixel-diffing aria-snapshot-driven tests is low ROI until there's real usage asking for it. Revisit post-launch. |
-| 4.5 | **Test data hooks** ✅ — `[hooks] setup`/`teardown` shell commands; teardown always runs (even on crash) | S | Global, not per-area (YAGNI); per-area is the upgrade path if a customer needs it |
+| 4.3 | **Accessibility scan** ✅ **shipped, ungated** — `[browser] a11y = true`; native JS heuristic (missing alt / unlabelled controls / nameless buttons) surfaced as findings | M | Went dependency-free instead of vendoring 500KB axe-core + CDN/CSP risk; swap in axe if depth is needed. Removed from tier gating and the pricing/billing surface — three heuristics is a useful free signal, not a defensible accessibility product against axe/BrowserStack/Applitools; it now runs on every tier unconditionally. |
+| 4.4 | **Visual regression** — baseline screenshots per step, pixel-diff on later runs, flag drift | L | **cut, out of architecture.** Pixel-diffing tests driven by aria snapshots is incoherent — the agent cannot see what the differ compares — and it is squarely Applitools' category, not an autonomous agent's scope. Not revisited post-launch; this is a permanent cut, not a deferral. |
+| 4.5 | **Test data hooks** ✅ — `[hooks] setup`/`teardown` shell commands; teardown always runs (even on crash) | S | Global, not per-area (YAGNI); per-area is **held** until a customer needs it |
 
 ## Phase 5 — SaaS platform (scaffolded in `cloud/`; engine stays a CLI)
 
@@ -78,18 +84,18 @@ and network-isolation parts deferred with rationale in `cloud/README.md`.
 |---|------|--------|-------|
 | 5.1 | **Unit economics** ✅ (basis) — each job records metered cost from the engine's `results.json`; dashboards/pricing on top | M | Metering done; presentation later |
 | 5.2 | **Secrets custody** ✅ — tenant tokens Fernet-encrypted at rest, decrypted only into the worker subprocess env, never logged/returned; API keys stored as hashes | L | `cloud/security.py` |
-| 5.3 | **Abuse & isolation** ◑ — SSRF target-URL validation ✅ (public-IP-only); egress-filtered containers + ownership proof ⚠️ deferred | L | URL check is TOCTOU-only; container egress filtering is the real defense |
+| 5.3 | **Abuse & isolation** ◑ — SSRF target-URL validation ✅ (public-IP-only); egress-filtered containers + ownership proof | L | **not applicable on the primary path** — the CI-first architecture (`docs/ASSESSMENT.md` §7) runs the engine on the customer's own infrastructure, so there is no cloud-run browser for container egress isolation to defend, and the GitHub App install on the repo is the ownership proof. SSRF validation on hosted target URLs stays. Revives if stage 6 (hosted execution as a convenience tier) ships on a self-run browser fleet. |
 | 5.4 | **Multi-tenancy plumbing** ✅ — bearer auth, tenants/jobs tables, per-tenant working dirs, tenant-scoped reads. Engine needs no `--path` change: worker uses per-tenant CWD | M–L | Lazier than the planned explicit-paths engine change |
 | 5.5 | **Trigger surface** ◑ — HTTP `POST /runs` ✅; GitHub Action / deploy webhook wrapper ⚠️ deferred | M | The API is the trigger; a thin Action calls it |
 | 5.6 | **Hosted results** ✅ — `GET /runs/{id}/report` serves the run's `report.html`, auth-gated (signed URLs = upgrade) | S | Reuses the engine's existing HTML report |
-| 5.7 | **Billing** ⚠️ deferred — Stripe metered billing on `jobs.cost` | M | Cost is captured; wiring is next |
+| 5.7 | **Billing** — Stripe metered billing on `jobs.cost` | M | **held to stage 5** (commercial — org accounts, Stripe, metered usage, published pricing). Cost is already captured per run; `max` has `cost_cap: 0.0` on flat billing, which is unbounded exposure until this lands, but there is nobody to bill yet. |
 | 5.8 | **GitHub App onboarding** ⚠️ deferred — repo access + ownership proof + issue identity in one install | M | |
 
 ## Phase 6 — Platform (Render-style UI over the engine)
 
 The self-serve product: people and orgs connect their VCS, pick a repo (or a local dev
 server), see the plan, choose which areas to test, turn on QA-per-commit for the branches
-they want, wire up their own chat/email channels, and manage the subscription — all from a
+they want, wire up their own chat channels, and manage the subscription — all from a
 UI. This is **5.5 + 5.7 + 5.8 finished, plus a frontend and a self-serve identity model**;
 it extends the `cloud/` control plane, it does not replace the engine. Build spine: A→B→C→F.
 Design detail (data model, API surface, agent protocol): [docs/platform.md](docs/platform.md).
@@ -105,7 +111,7 @@ agent is a thin loop that runs the same `plan`/`run` and uploads results.
 | 6.C | **Commit trigger + branch selection** | M | GitHub App `push` webhook → per-repo "these branches / all" → enqueue a run pinned to the commit. Engine tweak: `gh_tools` reads a passed ref, not always `default_branch`. Same enqueue path as today; only the trigger is new. |
 | 6.F | **Local runner agent** | M | `qwatch agent` device-code login → long-polls the control plane for this account's local jobs → runs the engine vs `localhost` + a local repo path → uploads results/report/shots. Reuses `worker._collect` metering on the upload side. Unlocks localhost targets **and** commit-triggered QA against local dev servers. |
 | 6.D | **Live progress** | M | Capture engine stdout per job to a log (it already prints `[done/total] id: VERDICT`). v1 = poll status + log; SSE tail is the upgrade. Per-test streaming deferred until polling feels slow. |
-| 6.E | **Channels from the UI** | S | Store per-account channel config + secrets (reuse Fernet), inject into the run exactly like the worker already does for the GitHub token. Engine already sends telegram/slack/discord/email. |
+| 6.E | **Channels from the UI** | S | Store per-account channel config + secrets (reuse Fernet), inject into the run exactly like the worker already does for the GitHub token. Engine sends telegram/slack/discord (email cut, see 0.3). |
 | 6.G | **Stripe subscriptions from the UI** | M | Checkout + webhook → `accounts.tier`. Tier enforcement (quota, cost cap, depth, features, custody) already exists — this is just the wiring (roadmap 5.7). |
 
 Data model: `tenants`→`accounts` (+`kind: user|org`, `github_installation_id`,

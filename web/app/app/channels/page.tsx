@@ -37,17 +37,6 @@ const KINDS: Record<
     secretLabel: "Webhook URL",
     fields: [],
   },
-  email: {
-    label: "Email",
-    blurb: "Results are sent over your own SMTP server.",
-    secretLabel: "SMTP password",
-    fields: [
-      { key: "host", label: "SMTP host", placeholder: "smtp.example.com" },
-      { key: "port", label: "Port", placeholder: "587" },
-      { key: "from", label: "From", placeholder: "qa@example.com" },
-      { key: "to", label: "To", placeholder: "team@example.com" },
-    ],
-  },
 };
 
 export default function ChannelsPage() {

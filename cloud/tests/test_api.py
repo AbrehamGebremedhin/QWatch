@@ -140,6 +140,7 @@ def test_channel_tier_gate_and_unknown_kind(client, tenant):
     db.create_tenant("maxco", security.hash_key(key), tier="max")
     hm = {"Authorization": f"Bearer {key}"}
     assert client.post("/channels", json={"kind": "carrier-pigeon", "secret": "x"}, headers=hm).status_code == 400
+    assert client.post("/channels", json={"kind": "email", "secret": "x"}, headers=hm).status_code == 400  # cut
 
 
 def test_run_log_is_served_and_scoped(client, tenant):

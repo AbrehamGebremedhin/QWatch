@@ -3,7 +3,6 @@
 #   TELEGRAM_BOT_TOKEN    if "telegram" in channels
 #   SLACK_WEBHOOK_URL     if "slack" in channels
 #   DISCORD_WEBHOOK_URL   if "discord" in channels
-#   SMTP_PASSWORD         if "email" in channels
 #   GITHUB_TOKEN          if [issues] repo is set (needs issues:write), or for private target repos
 
 [target]
@@ -28,8 +27,9 @@ max_steps = 30                       # per-test browser action cap
 
 [browser]
 headless = true
-# a11y = true                        # scan each page for basic WCAG issues (missing alt, unlabelled
-                                      # inputs, nameless buttons) — surfaced as findings, no extra deps
+# a11y = true                        # free diagnostic, not a product feature: scans each page for
+                                      # basic WCAG issues (missing alt, unlabelled inputs, nameless
+                                      # buttons) and surfaces them as findings, no extra deps
 # Two ways to start tests logged in (third-party logins like Google can't be scripted —
 # Google blocks automated browsers — so you authenticate once and tests reuse the session):
 #
@@ -45,10 +45,13 @@ headless = true
 # Either way, cases with "preauth": false (login/logout/redirect tests) get a clean browser.
 
 [matrix]
-# Fan every test across engines × viewports. One of each (the default) = a single run with
+# Fan every test across viewports (the supported axis). One (the default) = a single run with
 # bare test ids; add more and each variant runs separately as id@engine-viewport.
-browsers = ["chromium"]              # any of: chromium, firefox, webkit (run `playwright install` for extras)
-viewports = ["desktop"]              # desktop (1280x800) and/or mobile (390x844)
+browsers = ["chromium"]              # single-value: the agent reads an accessibility tree, not
+                                      # pixels, so Firefox/WebKit produce near-identical snapshots
+                                      # at extra cost — not offered as a matrix axis
+viewports = ["desktop"]              # desktop (1280x800) and/or mobile (390x844) — different
+                                      # viewports genuinely change the accessibility tree
 
 [hooks]
 # Shell commands to seed/reset test data around a run. teardown always runs, even on failure.
@@ -75,7 +78,7 @@ max_cases = 0                        # cap total test cases; 0 = unlimited. Smok
                                       # (the platform writes this from your per-repo area toggles)
 
 [report]
-# markdown is always written; pick any extras: "html", "telegram", "slack", "discord", "email"
+# markdown is always written; pick any extras: "html", "telegram", "slack", "discord"
 channels = ["markdown"]
 # signoff = true                     # add an LLM-written ship / no-ship sign-off memo (one extra call)
 
@@ -85,10 +88,3 @@ channels = ["markdown"]
 
 [notify.telegram]
 chat_id = ""                         # your chat id (message @userinfobot on Telegram)
-
-[notify.email]
-smtp_host = "smtp.gmail.com"
-smtp_port = 587
-from_addr = ""
-to_addr = ""
-# smtp_user = ""                     # SMTP login user, if different from from_addr

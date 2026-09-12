@@ -35,7 +35,7 @@ uv run qwatch run --area checkout --changes "rewrote coupon validation to server
 ```
 
 Reports: `report.md` + `results.json` + screenshots always; add `"html"`, `"telegram"`,
-`"slack"`, `"discord"`, `"email"` to `channels` in qwatch.toml for more (secrets via env
+`"slack"`, `"discord"` to `channels` in qwatch.toml for more (secrets via env
 vars — see qwatch.toml.example). Edit `.qwatch/testplan.json` by hand freely; it's yours.
 
 A run dir also carries `progress.json`: the **full planned case set** written before anything

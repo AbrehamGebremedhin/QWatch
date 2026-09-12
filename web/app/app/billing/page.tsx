@@ -22,12 +22,11 @@ const ROWS: { label: string; value: (t: TierInfo) => React.ReactNode }[] = [
   { label: "Viewports", value: (t) => t.viewports.join(", ") },
   { label: "Notification channels", value: (t) => (t.channels.length ? t.channels.join(", ") : "—") },
   { label: "Release sign-off memo", value: (t) => <Flag on={t.signoff} /> },
-  { label: "Accessibility checks", value: (t) => <Flag on={t.a11y} /> },
   { label: "Private repositories", value: (t) => <Flag on={t.secrets} /> },
 ];
 
 // §2.1 — deliberately NOT --pass green: status colours are quarantined to verdicts, and
-// "this plan includes a11y checks" is a feature, not a result. Icon + label carries it.
+// "this plan includes sign-off memos" is a feature, not a result. Icon + label carries it.
 function Flag({ on }: { on: boolean }) {
   return on ? (
     <span className="inline-flex items-center gap-1 text-bone">

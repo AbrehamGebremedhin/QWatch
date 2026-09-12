@@ -48,11 +48,12 @@ export QWATCH_CLOUD_DASHBOARD_URL=https://app.example.com   # post-login redirec
 
 ## Notification channels (6.E)
 
-Accounts connect their own telegram/slack/discord/email from the UI: `GET/POST/DELETE
-/channels`. A channel's secret (bot token / webhook URL / SMTP password) is Fernet-encrypted
+Accounts connect their own telegram/slack/discord from the UI: `GET/POST/DELETE
+/channels`. A channel's secret (bot token / webhook URL) is Fernet-encrypted
 and never returned; the plan tier gates which kinds are allowed. Each run resolves the
 account's channels into the engine's channel list, `[notify.*]` config, and secret env vars
-([`channels.py`](qwatch_cloud/channels.py)) — the engine already sends to all four.
+([`channels.py`](qwatch_cloud/channels.py)) — the engine already sends to all three.
+(Email/SMTP was cut — see `ROADMAP.md` 0.3.)
 
 ## Local runner agent (6.F)
 
@@ -107,7 +108,7 @@ gating flow through config values with no per-feature branches.
 |---|---|---|---|
 | Plan depth (cases) | ≤15, smoke-first | ≤40 | unlimited |
 | max_steps / retries | 25 / 1 | 45 / 2 | 80 / 3 |
-| Browser matrix | chromium | + mobile | 3 engines × 2 viewports |
+| Browser matrix | chromium, desktop | + mobile viewport | + mobile viewport (engines: chromium only, all tiers) |
 | Analyst features | report only | all | all |
 | Secret custody | ✕ | ✓ | ✓ |
 | Per-run cost cap | $0.30 | $2 | none (metered) |
@@ -127,30 +128,39 @@ customer's site, so it's a safety limit, not a premium dial.
 | API keys | ✅ Only the hash is stored; the key is shown once at provisioning |
 | SSRF on target URLs | ✅ Public-IP-only validation (blocks loopback/private/link-local incl. cloud metadata) |
 | Tenant isolation (data) | ✅ Every job read is tenant-scoped; each run gets its own working directory |
-| Tenant isolation (network/compute) | ⚠️ **Deferred** — see below |
+| Tenant isolation (network/compute) | **Not applicable on the primary path** — see below |
 
-## Deferred (deliberately not built yet)
+## Deferred / held (see `docs/ASSESSMENT.md` §7–8 and `docs/IMPL-1-CUTS-AND-HOLDS.md`)
 
-Scaffolding stops at the honest line. These are real and required before taking untrusted
-customers, and each is called out where it bites:
+The primary path is moving to CI-first execution: the engine runs on the customer's own
+infrastructure, against the customer's target, with the customer's credentials (repo-owned
+`.qwatch/`, GitHub Action, PR check). Under that architecture the items below are not
+"later" — they are **not applicable** to the primary path, and only revive if the stage-6
+hosted-execution tier ships on a self-run (or managed) browser fleet:
 
-- **Container isolation + egress filtering** — the URL check is TOCTOU-vulnerable to DNS
-  rebinding; the actual defense is running each job's browser in a sandboxed container whose
-  network egress is filtered to public IPs. The in-process worker is a stand-in; swap
-  `worker.py` for a container-dispatching one, keep everything else.
-- **Proof of site ownership** — nothing yet stops a tenant pointing runs at a site they don't
-  own. The GitHub App install is the intended ownership signal.
+- **Container isolation + egress filtering** — not applicable; there is no cloud-run browser
+  on the primary path for a TOCTOU/DNS-rebinding attack to target. Revives at stage 6.
+- **Proof of site ownership** — not applicable; the GitHub App install on the repo is the proof.
+  Revives if a non-GitHub execution path appears.
+- **Secret custody as a paid entitlement** (`tiers.secrets`) — not applicable; credentials live
+  in the customer's own CI secrets, never in our database. Revives at stage 6. Code and tests
+  stay in the tree as the stage-6 foundation.
+- **Durable queue + crash recovery** — not applicable; the customer's CI is the queue.
+  `queue.Queue` stays as-is. Revives at stage 6.
+- **Signed report URLs, report-origin isolation** — **held**. Revives once the control-plane
+  "lens" (stage 3) serves customer-authored HTML from a cookie-scoped origin.
 - **GitHub App onboarding** ◑ — login, repo list, installation-token repo access, and webhook
   signature verification are in (`github.py`); **proof of repo/site ownership** on connect is
   still open — a tenant can connect a `full_name`/`target_url` pair without a check (SSRF still
   guards hosted URLs; the installation token only reaches installed repos).
 - **Stripe** ◑ — subscription billing is in (`billing.py`: Checkout + tier-moving webhook);
-  **metered usage** billing (charging by actual `jobs.cost` beyond the flat tier) is still open.
-- **Signed report URLs** — reports are auth-gated today; signed expiring URLs are the upgrade.
-- **Durable queue + crash recovery** — `queue.Queue` is in-memory; stale jobs are failed on
-  restart rather than resumed. A broker (or a DB-polling worker) is the upgrade.
+  **metered usage** billing (charging by actual `jobs.cost` beyond the flat tier) is **held**
+  to the commercial stage (5) — deferred, not cut; there is nobody to bill yet.
 - **Multi-provider LLM keys** — the worker hardcodes the engine's DeepSeek env var; per-tenant
   or per-plan provider routing comes with billing.
+
+**Do not delete** `security.py`, `worker.py`, or the `secrets` tier flag — they are the
+stage-6 foundation, not dead code.
 
 ## Test
 

@@ -16,7 +16,6 @@ TIERS = {
         "matrix": {"browsers": ["chromium"], "viewports": ["desktop"]},
         "channels": ["markdown", "html"],            # no chat/issue integrations
         "signoff": False,
-        "a11y": False,
         "cost_cap": 0.30,                            # hard per-run budget
         "secrets": False,                            # no token custody -> public repos only
         "monthly_runs": 5,
@@ -27,9 +26,8 @@ TIERS = {
         "workers": 4,
         "plan": {"max_areas": 0, "max_cases": 40},
         "matrix": {"browsers": ["chromium"], "viewports": ["desktop", "mobile"]},
-        "channels": ["markdown", "html", "telegram", "slack", "discord", "email"],
+        "channels": ["markdown", "html", "telegram", "slack", "discord"],
         "signoff": True,
-        "a11y": True,
         "cost_cap": 2.0,
         "secrets": True,
         "monthly_runs": 100,                         # operator's call
@@ -39,10 +37,9 @@ TIERS = {
         "retries": 3,
         "workers": 4,                                # opt-in higher handled per-tenant, not here
         "plan": {"max_areas": 0, "max_cases": 0},
-        "matrix": {"browsers": ["chromium", "firefox", "webkit"], "viewports": ["desktop", "mobile"]},
-        "channels": ["markdown", "html", "telegram", "slack", "discord", "email"],
+        "matrix": {"browsers": ["chromium"], "viewports": ["desktop", "mobile"]},
+        "channels": ["markdown", "html", "telegram", "slack", "discord"],
         "signoff": True,
-        "a11y": True,
         "cost_cap": 0.0,                             # no cap; billed by metered usage
         "secrets": True,
         "monthly_runs": 0,                           # 0 = unlimited / fair-use
@@ -74,7 +71,7 @@ def engine_config(tier, job, areas="", ref="", channels=None, notify_sections=No
     cfg = {
         "target": target,
         "llm": {"max_steps": t["max_steps"]},
-        "browser": {"headless": True, "a11y": t["a11y"]},
+        "browser": {"headless": True, "a11y": True},
         "run": {"workers": t["workers"], "retries": t["retries"], "cost_cap": t["cost_cap"]},
         "plan": plan,
         "matrix": t["matrix"],

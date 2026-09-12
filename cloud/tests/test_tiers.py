@@ -14,13 +14,14 @@ def test_free_is_capped_and_featureless():
     assert c["plan"]["max_cases"] == 15  # smoke-depth
     assert c["report"]["signoff"] is False
     assert c["matrix"]["browsers"] == ["chromium"]
+    assert c["browser"]["a11y"] is True  # ungated: a free diagnostic on every tier
 
 
 def test_max_removes_all_depth_limits():
     c = tiers.engine_config("max", JOB)
     assert c["plan"] == {"max_areas": 0, "max_cases": 0}
     assert c["run"]["cost_cap"] == 0.0
-    assert set(c["matrix"]["browsers"]) == {"chromium", "firefox", "webkit"}
+    assert c["matrix"]["browsers"] == ["chromium"]
 
 
 def test_unknown_tier_falls_back_to_free():

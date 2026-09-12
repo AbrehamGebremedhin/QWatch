@@ -61,7 +61,7 @@ concurrency demands Postgres.
 | `tenants` → `accounts` | rename + extend | `kind: user\|org`, `github_installation_id`, `stripe_customer_id` |
 | `repos` | **new** | `id`, `account_id`, `provider`, `full_name`, `target_url`, `branches` (`["main"]` or `"all"`), `qa_on_commit` bool, `enabled_areas` (json), `execution: hosted\|local`, `runner_id?` |
 | `plans` | **new** | `repo_id`, `plan_json`, `notes_md`, `generated_at`, `commit_sha` |
-| `channels` | **new** | `account_id`, `kind` (telegram/slack/discord/email), `config_json`, `secret_enc` |
+| `channels` | **new** | `account_id`, `kind` (telegram/slack/discord), `config_json`, `secret_enc` |
 | `runners` | **new** | `id`, `account_id`, `name`, `token_hash`, `last_seen` |
 | `jobs` | extend | + `repo_id`, `commit_sha`, `log` (captured engine stdout) |
 
@@ -174,7 +174,8 @@ upgrade; per-test structured streaming is deferred until polling feels slow.
 
 ## Channels from the UI (6.E)
 
-The engine already sends telegram/slack/discord/email ([`notify.send`](../qwatch/notify.py)).
+The engine already sends telegram/slack/discord ([`notify.send`](../qwatch/notify.py));
+email/SMTP was cut (`docs/IMPL-1-CUTS-AND-HOLDS.md` A.4 — see `ROADMAP.md` 0.3).
 Store per-account channel config + encrypted secrets in `channels`; the worker (and the local
 agent) inject them into the run's config/env exactly as it does the GitHub token today. No
 engine change.
@@ -200,14 +201,19 @@ choose areas · QA per commit, hosted and local). Then 6.D/6.E polish and 6.G mo
 - **Release scope** — default: ship 6.A–6.C roughly single-tenant, add the org model and Stripe
   at 6.G rather than building full multi-tenant SaaS on day one.
 
-## Deferred (added when a real user forces each)
+## Deferred / held (added, or revived, when a real user forces each)
 
 - **Other-VCS abstraction** — GitHub only; the engine is already GitHub-or-local.
-- **Container egress isolation** — still the real SSRF defense before untrusted customers; an
-  ops swap of [`worker.py`](../cloud/qwatch_cloud/worker.py), not a blocker for the UI work.
-- **Durable queue / crash recovery** — the in-process `queue.Queue` is fine until concurrency
-  hurts; the upgrade path is already named in [cloud/README.md](../cloud/README.md).
-- **Signed report URLs, multi-provider LLM keys** — as in Phase 5's deferred list.
+- **Container egress isolation** — **not applicable on the primary path** (`docs/ASSESSMENT.md`
+  §7): the CI-first architecture runs the engine on the customer's own infrastructure, so there
+  is no cloud-run browser for this to defend. `worker.py` stays as the stage-6 foundation and
+  revives only if hosted execution returns as a convenience tier on a self-run browser fleet.
+- **Durable queue / crash recovery** — **not applicable on the primary path**; the customer's CI
+  is the queue. The in-process `queue.Queue` stays as-is; the upgrade path is named in
+  [cloud/README.md](../cloud/README.md) for when stage 6 revives it.
+- **Signed report URLs** — **held**, revives once the control-plane "lens" (stage 3) serves
+  customer-authored HTML from a cookie-scoped origin.
+- **Multi-provider LLM keys** — as in Phase 5's deferred list.
 
 ---
 
@@ -263,7 +269,7 @@ lazy divergences from the original plan are noted inline.
 - [x] `channels` table (Fernet-encrypted secrets)
 - [x] `GET/POST/DELETE /channels` (tier-gated by the plan's allowed set; secrets never returned)
 - [x] Worker + agent inject channel names, `[notify.*]` config, and secret env into the run ([`channels.resolve`](../cloud/qwatch_cloud/channels.py))
-- [ ] Frontend: connect telegram / slack / discord / email
+- [ ] Frontend: connect telegram / slack / discord
 
 ### 6.G — Stripe subscriptions from the UI
 - [x] Tier → Stripe price via `STRIPE_PRICE_*`; Checkout session created with tier metadata ([`billing.py`](../cloud/qwatch_cloud/billing.py))

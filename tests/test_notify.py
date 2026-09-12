@@ -1,6 +1,4 @@
 import json
-import smtplib
-from unittest.mock import MagicMock
 
 from qwatch import notify
 
@@ -88,17 +86,3 @@ def test_file_issues_survives_search_failure(monkeypatch, cfg, capsys):
     monkeypatch.setattr(notify, "_open_issue_titles", boom)
     notify.file_issues(cfg, [{"id": "b", "title": "x", "reason": "y", "expected": "e"}])  # must not raise
     assert "could not read existing issues" in capsys.readouterr().out
-
-
-def test_email(monkeypatch, cfg):
-    smtp = MagicMock()
-    monkeypatch.setattr(smtplib, "SMTP", smtp)
-    monkeypatch.setenv("SMTP_PASSWORD", "pw")
-    cfg["notify"] = {"email": {"smtp_host": "smtp.test", "from_addr": "a@b", "to_addr": "c@d"}}
-    notify.send(["email"], cfg, TEXT)
-    smtp.assert_called_once_with("smtp.test", 587)
-    s = smtp.return_value.__enter__.return_value
-    s.starttls.assert_called_once()
-    s.login.assert_called_once_with("a@b", "pw")
-    msg = s.send_message.call_args[0][0]
-    assert msg["Subject"] == "QWatch: 1/2 passed" and msg["To"] == "c@d"

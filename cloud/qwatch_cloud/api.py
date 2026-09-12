@@ -444,9 +444,9 @@ async def agent_result(jid: str, request: Request, error: str = "", tenant=Depen
 # -- notification channels (6.E) ----------------------------------------------
 
 class ChannelCreate(BaseModel):
-    kind: str          # telegram | slack | discord | email
-    config: dict = {}  # non-secret config (chat_id; smtp host/port/from/to)
-    secret: str = ""   # bot token / webhook url / smtp password — stored encrypted
+    kind: str          # telegram | slack | discord
+    config: dict = {}  # non-secret config (chat_id)
+    secret: str = ""   # bot token / webhook url — stored encrypted
 
 
 @app.get("/channels")
@@ -493,7 +493,6 @@ def list_tiers():
          "viewports": t["matrix"]["viewports"],
          "channels": [c for c in t["channels"] if c not in ("markdown", "html")],
          "signoff": t["signoff"],
-         "a11y": t["a11y"],
          "secrets": t["secrets"]}
         for name, t in tiers.TIERS.items()]}
 

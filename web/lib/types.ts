@@ -67,7 +67,7 @@ export type RepoPlan = {
   generated: number | null;
 };
 
-export const CHANNEL_KINDS = ["telegram", "slack", "discord", "email"] as const;
+export const CHANNEL_KINDS = ["telegram", "slack", "discord"] as const;
 export type ChannelKind = (typeof CHANNEL_KINDS)[number];
 
 export type Channel = {
@@ -86,7 +86,6 @@ export type TierInfo = {
   viewports: string[];
   channels: string[];
   signoff: boolean;
-  a11y: boolean;
   secrets: boolean;
 };
 
