@@ -123,19 +123,6 @@ def test_plan_command_writes_plan(tmp_path, monkeypatch, capsys):
     assert "2 test cases" in out and "[smoke] home-loads" in out
 
 
-def test_explore_command_reports_and_exits(tmp_path, monkeypatch, capsys):
-    monkeypatch.chdir(tmp_path)
-    (tmp_path / "qwatch.toml").write_text('[target]\nrepo = "."\nurl = "http://x/"\n')
-    finding = {"id": "explore-1", "area": "explore", "title": "Broken link",
-               "expected": "no anomalies", "verdict": "fail", "severity": "minor",
-               "reason": "About page 404s", "steps": [], "evidence": []}
-    monkeypatch.setattr(cli.runner, "explore", lambda cfg, run_dir, area: [finding])
-    assert run_cli(monkeypatch, "explore") == 1  # a finding fails the build
-    assert "Broken link" in capsys.readouterr().out
-    run_dir = next((tmp_path / ".qwatch" / "runs").iterdir())
-    assert "About page 404s" in (run_dir / "report.md").read_text(encoding="utf-8")
-
-
 def test_plan_review_writes_proposed_not_live(tmp_path, monkeypatch, capsys):
     monkeypatch.chdir(tmp_path)
     (tmp_path / "qwatch.toml").write_text('[target]\nrepo = "."\nurl = "http://x/"\n')
@@ -167,13 +154,13 @@ def test_teardown_runs_even_when_run_blows_up(tmp_path, monkeypatch):
     monkeypatch.chdir(tmp_path)
     (tmp_path / "qwatch.toml").write_text(
         '[target]\nrepo = "."\nurl = "http://x/"\n[hooks]\nteardown = "reset"\n')
-    def boom(*a):
+    def boom(*a, **kw):
         raise RuntimeError("run exploded")
-    monkeypatch.setattr(cli.runner, "explore", boom)
+    monkeypatch.setattr(cli, "_run_cases", boom)
     ran = []
     monkeypatch.setattr(cli.subprocess, "run",
                         lambda cmd, shell: ran.append(cmd) or type("R", (), {"returncode": 0})())
-    monkeypatch.setattr(sys, "argv", ["qwatch", "explore"])
+    monkeypatch.setattr(sys, "argv", ["qwatch", "run"])
     with pytest.raises(RuntimeError):
         cli.main()
     assert "reset" in ran  # finally-block teardown fired despite the crash

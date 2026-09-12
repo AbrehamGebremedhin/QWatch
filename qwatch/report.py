@@ -26,14 +26,27 @@ def tags(r):
     return f" ({', '.join(bits)})" if bits else ""
 
 
-def _coverage(results):
-    """Unique URL paths the run actually exercised — the 'what did we touch' half of coverage."""
-    paths = sorted({p for r in results for p in r.get("visited", [])})
-    if not paths:
+def _coverage(results, routes=None):
+    """Unique URL paths the run actually exercised, diffed against the crawl-discovered route
+    inventory (§IMPL-3 stage 4) for the real coverage gap — untested routes, not just exercised
+    ones — completing roadmap 4.2. Without a route inventory (crawl never ran, or this repo
+    predates it) this degrades to the exercised-set-only report it always was."""
+    exercised = sorted({p for r in results for p in r.get("visited", [])})
+    routes = sorted(set(routes or []))
+    if not exercised and not routes:
         return []
-    # ponytail: exercised set only; the untested-routes gap needs a crawled route inventory (explore) to diff against
-    return [f"\n### Coverage — {len(paths)} paths exercised",
-            ", ".join(f"`{p}`" for p in paths)]
+    lines = [f"\n### Coverage — {len(exercised)} path(s) exercised"
+             + (f" of {len(routes)} known" if routes else "")]
+    if exercised:
+        lines.append(", ".join(f"`{p}`" for p in exercised))
+    if routes:
+        untested = sorted(set(routes) - set(exercised))
+        if untested:
+            lines.append(f"\n**Untested routes ({len(untested)}):** "
+                         + ", ".join(f"`{p}`" for p in untested))
+        else:
+            lines.append("\nEvery known route was exercised.")
+    return lines
 
 
 def _traceability(results):
@@ -51,7 +64,7 @@ def _traceability(results):
     return out
 
 
-def write_markdown(results, run_dir, cfg, skipped=None):
+def write_markdown(results, run_dir, cfg, skipped=None, routes=None):
     u = usage_line(results)
     lines = [f"# QWatch report — {run_dir.name}",
              f"\nTarget: {cfg['target']['url']}  \nResult: **{summary_line(results)}**"
@@ -64,7 +77,7 @@ def write_markdown(results, run_dir, cfg, skipped=None):
         tries = f" ({r['attempts']} tries)" if r.get("attempts", 1) > 1 else ""
         lines.append(f"| {r['id']} | {r['area']} | {icon} {r['verdict']}{tags(r)} | {r.get('duration', 0)}s{tries} | {r['reason']} |")
     lines += _traceability(results)
-    lines += _coverage(results)
+    lines += _coverage(results, routes=routes)
     for r in results:
         lines.append(f"\n## {r['id']}: {r['title']}\n\nExpected: {r['expected']}\n")
         if r.get("severity"):

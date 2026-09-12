@@ -29,12 +29,35 @@ def test_traceability_empty_without_requirements():
 
 def test_coverage_lists_unique_exercised_paths():
     out = "\n".join(report._coverage([{"visited": ["/", "/login"]}, {"visited": ["/", "/cart"]}]))
-    assert "3 paths exercised" in out
+    assert "3 path(s) exercised" in out
     assert "`/login`" in out and "`/cart`" in out
 
 
-def test_coverage_empty_without_visits():
+def test_coverage_empty_without_visits_or_routes():
     assert report._coverage([{"id": "a"}]) == []
+
+
+# -- §IMPL-3 stage 4: real coverage gap against the crawl inventory -----------
+
+def test_coverage_names_untested_routes_against_the_inventory():
+    results = [{"visited": ["/", "/login"]}]
+    routes = ["/", "/login", "/checkout", "/account"]
+    out = "\n".join(report._coverage(results, routes=routes))
+    assert "2 path(s) exercised of 4 known" in out
+    assert "Untested routes (2):" in out
+    assert "`/checkout`" in out and "`/account`" in out
+    assert "`/login`" not in out.split("Untested routes")[1]  # exercised route isn't listed as untested
+
+
+def test_coverage_reports_full_coverage_when_everything_known_was_exercised():
+    out = "\n".join(report._coverage([{"visited": ["/", "/login"]}], routes=["/", "/login"]))
+    assert "Every known route was exercised." in out
+
+
+def test_coverage_degrades_to_exercised_only_without_a_route_inventory():
+    out = "\n".join(report._coverage([{"visited": ["/"]}], routes=None))
+    assert "1 path(s) exercised\n" in out or out.strip().endswith("1 path(s) exercised")
+    assert "known" not in out and "Untested routes" not in out
 
 
 def test_traceability_groups_and_marks_coverage():

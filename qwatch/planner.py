@@ -9,10 +9,12 @@ from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 from . import llm
+from .browser import Browser
 
 PLAN_PATH = Path(".qwatch/testplan.json")
 PROPOSED_PATH = Path(".qwatch/testplan.proposed.json")
 NOTES_PATH = Path(".qwatch/appnotes.md")  # operational context for the run agent; yours to edit
+ROUTES_PATH = Path(".qwatch/routes.json")  # crawl-discovered route inventory (§IMPL-3 stage 4)
 
 # testplan.json is a public artifact format once the engine is published
 # (docs/IMPL-5-SECONDARY-ISSUES.md 5.8) — versioned so a future incompatible shape change can be
@@ -80,6 +82,23 @@ affected area(s) — keep still-valid cases (same ids), fix outdated ones, add c
 omit cases for removed behavior. Same schema as the existing cases shown to you.
 
 """ + CASE_RULES
+
+CRAWL_SYSTEM = """You are a QA engineer building a route inventory for a live web application
+before its test plan is written. Wander the app like a curious user — follow links, open menus,
+visit every distinct page or view you can reach — to discover as many distinct URL paths as
+possible. You cannot see pixels; pages are given as accessibility trees. Console errors, page
+crashes, and failed network requests appear under ISSUES DETECTED.
+
+Prioritize breadth over depth: visiting 20 distinct pages once each is more useful here than
+testing one page thoroughly — that is what the test plan itself is for, not this crawl.
+
+HTTP 429/503 or "too many requests" is test load, not a product bug — ignore those.
+
+When done, reply (no tool call) with ONLY JSON:
+{"anomalies": [{"title": "short label", "severity": "blocker"|"major"|"minor"|"cosmetic",
+  "detail": "what you saw and why it looks wrong", "url": "where it happened"}]}
+Return {"anomalies": []} if nothing looked wrong. Only report real problems, not speculation —
+the route inventory itself comes from every page you navigated to, not from this list."""
 
 
 def fs_tools(root):
@@ -197,6 +216,73 @@ def save_plan(cases, review=False):
     return dest
 
 
+ROUTES_VERSION = 1  # versioned like testplan.json/history.json — docs/IMPL-5-SECONDARY-ISSUES.md 5.8
+
+
+def load_routes():
+    """The crawl-discovered route inventory, or [] before the first crawl — report.py diffs a
+    run's exercised paths against this for the real coverage gap (§IMPL-3 stage 4, completing
+    roadmap 4.2's untested-routes half)."""
+    if not ROUTES_PATH.exists():
+        return []
+    data = json.loads(ROUTES_PATH.read_text(encoding="utf-8"))
+    return data.get("routes", []) if isinstance(data, dict) else data
+
+
+def _save_routes(routes):
+    ROUTES_PATH.parent.mkdir(parents=True, exist_ok=True)
+    ROUTES_PATH.write_text(
+        json.dumps({"version": ROUTES_VERSION, "routes": sorted(set(routes))}, indent=2),
+        encoding="utf-8")
+
+
+def _append_crawl_findings(findings):
+    """Anomalies noticed while crawling land in appnotes.md — the same "operational context the
+    run reads" channel notes already use, so a crawl anomaly is visible without a separate
+    command or report (§IMPL-3 stage 4, absorbing the old standalone `explore` mode)."""
+    if not findings:
+        return
+    lines = ["", "## Anomalies found while crawling", ""]
+    for f in findings:
+        where = f" at {f['url']}" if f.get("url") else ""
+        lines.append(f"- **{f.get('severity', 'minor')}** {f.get('title', 'finding')}{where}: "
+                     f"{f.get('detail', '')}")
+    existing = NOTES_PATH.read_text(encoding="utf-8") if NOTES_PATH.exists() else ""
+    NOTES_PATH.parent.mkdir(parents=True, exist_ok=True)
+    NOTES_PATH.write_text(existing + "\n".join(lines) + "\n", encoding="utf-8")
+
+
+def crawl(cfg, usage=None):
+    """Live-browser route discovery + anomaly hunting during planning (§IMPL-3 stage 4). Absorbs
+    the old standalone `explore` mode — wandering the app to find anomalies is now part of
+    building the plan, not a separate command a user has to remember to run. A crawl failure
+    (target unreachable, browser crash) must not sink the plan itself. Returns (routes, findings).
+    """
+    usage = {} if usage is None else usage
+    routes, findings = [], []
+    try:
+        with Browser(cfg["target"]["url"], Path(".qwatch") / "crawl-shots",
+                     headless=cfg["browser"]["headless"],
+                     init_script=cfg["browser"].get("init_script", ""),
+                     a11y=cfg["browser"].get("a11y", False),
+                     storage_state=cfg["browser"].get("auth_state", "")) as b:
+            try:
+                reply = llm.tool_loop(
+                    CRAWL_SYSTEM,
+                    f"Site base URL: {cfg['target']['url']}\n\nStart crawling now with goto '/'.",
+                    b.tools(), cfg["llm"], max_steps=cfg["llm"]["max_steps"] * 2, usage=usage)
+                try:
+                    parsed = llm.parse_json_reply(reply) if reply else {}
+                except Exception:
+                    parsed = llm.parse_json_reply(llm.retry_json(reply, cfg["llm"], usage=usage))
+                findings = parsed.get("anomalies", []) if isinstance(parsed, dict) else []
+            finally:
+                routes = list(b.visited)
+    except Exception as e:
+        print(f"[plan] crawl failed: {e}")
+    return routes, findings
+
+
 def _requirements(cfg):
     """Requirements text for the planner: a local file's contents if the config value names one,
     else the value taken as literal text, else ''."""
@@ -284,6 +370,16 @@ def generate(cfg, usage=None, review=False):
     if notes and not review:
         NOTES_PATH.parent.mkdir(parents=True, exist_ok=True)
         NOTES_PATH.write_text(notes, encoding="utf-8")
+
+    if not review:
+        # a review is a cheap preview of the plan text only — the crawl is a second live browser
+        # session and an extra LLM call, so it's skipped there rather than doubling review cost
+        routes, findings = crawl(cfg, usage=usage)
+        _save_routes(routes)
+        _append_crawl_findings(findings)
+        for f in findings:
+            print(f"  [crawl] {f.get('severity', 'minor').upper()}: {f.get('title', 'finding')}"
+                  f" — {f.get('detail', '')}")
     return cases
 
 

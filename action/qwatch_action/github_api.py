@@ -88,6 +88,24 @@ def upsert_pr_comment(repo, pr_number, token, body_md, request=_http):
     return request("POST", f"{API}/repos/{repo}/issues/{pr_number}/comments", token, payload)
 
 
+# -- plan-review PR (§IMPL-3-PHASED-PLAN.md stage 4) ---------------------------
+
+def upsert_pr(repo, head, base, token, title, body, request=_http):
+    """Open a PR for head->base, or update the existing open one for this head branch — a
+    re-triggered bootstrap run must update the same PR, not open a duplicate every time."""
+    owner = repo.split("/")[0]
+    existing = request("GET", f"{API}/repos/{repo}/pulls?head={owner}:{head}&base={base}&"
+                              f"state=open", token)
+    if existing:
+        pr = existing[0]
+        request("PATCH", f"{API}/repos/{repo}/pulls/{pr['number']}", token,
+                {"title": title, "body": body})
+        return pr["html_url"]
+    created = request("POST", f"{API}/repos/{repo}/pulls", token,
+                      {"title": title, "body": body, "head": head, "base": base})
+    return created["html_url"]
+
+
 # -- preview-URL resolution via deployment_status ------------------------------
 
 def latest_deployment_url(repo, token, ref, timeout=300, interval=10, request=_http,

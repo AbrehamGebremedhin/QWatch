@@ -39,9 +39,6 @@ def main():
 
     sub.add_parser("init", help="Scaffold a starter qwatch.toml and .qwatch/ in the current repo")
 
-    exp = sub.add_parser("explore", help="Scriptless exploratory testing — hunt for anomalies, no plan needed")
-    exp.add_argument("--area", help="Concentrate exploration on this area")
-
     ag = sub.add_parser("agent", help="Run as a local runner: execute this account's local-project "
                                       "jobs from the cloud against localhost")
     ag.add_argument("--server", required=True, help="Cloud base URL, e.g. https://app.example.com")
@@ -100,18 +97,13 @@ def main():
     auth_expired = False
     _hook(cfg, "setup")
     try:
-        if args.cmd == "explore":
-            results = runner.explore(cfg, run_dir, args.area)
-            for r in results:
-                print(f"  {r['verdict'].upper()}{report.tags(r)}: {r['title']} — {r['reason']}")
-        else:
-            results, skipped, auth_expired = _run_cases(args, cfg, run_dir, known)
+        results, skipped, auth_expired = _run_cases(args, cfg, run_dir, known)
     finally:
         _hook(cfg, "teardown")  # always tears down test data, even if the run blew up
 
     report.write_json(results, run_dir, cfg, auth_expired=auth_expired)
     report.write_junit(results, run_dir)
-    md = report.write_markdown(results, run_dir, cfg, skipped=skipped)
+    md = report.write_markdown(results, run_dir, cfg, skipped=skipped, routes=planner.load_routes())
     channels = cfg["report"]["channels"]
     u = report.usage_line(results)
     print(f"\n{report.summary_line(results)}{' — ' + u if u else ''} — {md}")

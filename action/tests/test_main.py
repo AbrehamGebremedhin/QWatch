@@ -76,6 +76,92 @@ def test_bootstrap_run_plans_and_posts_a_neutral_check(tmp_path, monkeypatch):
     assert kw["conclusion"] == "neutral"
 
 
+def test_bootstrap_run_opens_a_plan_review_pr_and_links_it(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    (tmp_path / "qwatch.toml").write_text('[target]\nrepo = "."\nurl = "http://x/"\n',
+                                          encoding="utf-8")
+    monkeypatch.setenv("GITHUB_EVENT_NAME", "push")
+    monkeypatch.setenv("GITHUB_REPOSITORY", "o/r")
+    monkeypatch.setenv("GITHUB_SHA", "abc123")
+    monkeypatch.setenv("GITHUB_REF_NAME", "main")
+    monkeypatch.setenv("INPUT_TARGET_URL", "https://staging.example.com")
+    monkeypatch.setenv("INPUT_GITHUB_TOKEN", "tok")
+
+    def fake_run(*args, config_path):
+        (tmp_path / ".qwatch" / "testplan.json").write_text("{}", encoding="utf-8")
+        return NS(returncode=0)
+
+    monkeypatch.setattr(main_mod, "_run_qwatch", fake_run)
+    monkeypatch.setattr(main_mod, "open_plan_review_pr",
+                        lambda repo, token, branch: "https://github.com/o/r/pull/5")
+    posted = []
+    monkeypatch.setattr(main_mod.github_api, "upsert_check_run",
+                        lambda *a, **kw: posted.append(kw))
+    assert main_mod.main() == 0
+    assert "https://github.com/o/r/pull/5" in posted[0]["summary"]
+
+
+def test_open_plan_review_pr_commits_and_opens_a_pr(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    (tmp_path / ".qwatch").mkdir()
+    (tmp_path / ".qwatch" / "testplan.json").write_text("{}", encoding="utf-8")
+    (tmp_path / ".qwatch" / "appnotes.md").write_text("notes", encoding="utf-8")
+    calls = []
+
+    def fake_run(cmd, **kw):
+        calls.append(cmd)
+        if cmd[:2] == ["git", "diff"]:
+            return NS(returncode=1)  # there IS a staged diff
+        return NS(returncode=0)
+
+    monkeypatch.setattr(main_mod.github_api, "upsert_pr",
+                        lambda *a, **kw: "https://github.com/o/r/pull/5")
+    url = main_mod.open_plan_review_pr("o/r", "tok", "main", run=fake_run)
+    assert url == "https://github.com/o/r/pull/5"
+    assert ["git", "checkout", "-B", "qwatch/initial-plan"] in calls
+    assert any(c[:2] == ["git", "add"] for c in calls)
+    assert any(c[:2] == ["git", "push"] for c in calls)
+    assert (tmp_path / ".gitignore").read_text(encoding="utf-8") == ".qwatch/runs/\n"
+
+
+def test_open_plan_review_pr_returns_none_when_nothing_changed(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    (tmp_path / ".qwatch").mkdir()
+    (tmp_path / ".qwatch" / "testplan.json").write_text("{}", encoding="utf-8")
+    (tmp_path / ".gitignore").write_text(".qwatch/runs/\n", encoding="utf-8")  # already ignored
+
+    url = main_mod.open_plan_review_pr("o/r", "tok", "main",
+                                       run=lambda cmd, **kw: NS(returncode=0))
+    assert url is None  # "git diff --cached --quiet" returncode 0 means nothing staged differs
+
+
+def test_open_plan_review_pr_returns_none_when_push_fails(tmp_path, monkeypatch, capsys):
+    monkeypatch.chdir(tmp_path)
+    (tmp_path / ".qwatch").mkdir()
+    (tmp_path / ".qwatch" / "testplan.json").write_text("{}", encoding="utf-8")
+
+    def fake_run(cmd, **kw):
+        if cmd[:2] == ["git", "diff"]:
+            return NS(returncode=1)
+        if cmd[:2] == ["git", "push"]:
+            return NS(returncode=1)
+        return NS(returncode=0)
+
+    url = main_mod.open_plan_review_pr("o/r", "tok", "main", run=fake_run)
+    assert url is None
+    assert "could not push" in capsys.readouterr().out
+
+
+def test_open_plan_review_pr_no_op_without_a_plan_or_gitignore_change(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    (tmp_path / ".gitignore").write_text(".qwatch/runs/\n", encoding="utf-8")  # already ignored
+    calls = []
+    url = main_mod.open_plan_review_pr("o/r", "tok", "main",
+                                       run=lambda cmd, **kw: calls.append(cmd) or NS(returncode=0))
+    assert url is None
+    assert not any(c[:2] == ["git", "add"] for c in calls)  # nothing existed to stage
+
+
 def test_pr_run_reads_history_only_and_reports_via_check_and_comment(tmp_path, monkeypatch):
     monkeypatch.chdir(tmp_path)
     (tmp_path / ".qwatch").mkdir()

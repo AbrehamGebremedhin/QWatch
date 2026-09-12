@@ -11,6 +11,30 @@ AUTH2 = {"id": "login-bad", "area": "auth", "title": "old", "steps": [], "expect
 SHOP = {"id": "buy", "area": "shop", "title": "t", "steps": [], "expected": "e"}
 
 
+class FakeCrawlBrowser:
+    """Stand-in for the crawl's live browser session — generate()'s own unit tests care about
+    the plan it produces, not the crawl, so this keeps them fast and chromium-free."""
+
+    def __init__(self, *a, **kw):
+        self.visited = []
+        self.evidence = []
+        self.steps = []
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *exc):
+        return False
+
+    def tools(self):
+        return {}
+
+
+@pytest.fixture(autouse=True)
+def browserless(monkeypatch):
+    monkeypatch.setattr(planner, "Browser", FakeCrawlBrowser)
+
+
 @pytest.fixture
 def repo(tmp_path):
     (tmp_path / "app.py").write_text("routes")
@@ -67,6 +91,8 @@ def test_generate_passes_requirements_to_area_planners(cfg, tmp_path, monkeypatc
     def fake(system, user, *a, **kw):
         if system is planner.SURVEY_SYSTEM:
             return json.dumps({"notes": "", "areas": [{"name": "auth", "summary": "s"}]})
+        if system is planner.CRAWL_SYSTEM:
+            return json.dumps({"anomalies": []})
         seen.append(user)
         return json.dumps([AUTH1])
 
@@ -114,10 +140,14 @@ def test_split_reply_accepts_object_and_legacy_array():
 
 
 def _two_phase(survey, per_area):
-    """Fake tool_loop: first call is the survey, each later call plans one area."""
+    """Fake tool_loop: first call is the survey, each later call plans one area, and the final
+    call is the post-planning crawl (§IMPL-3 stage 4) — answered with no anomalies so callers
+    that don't care about the crawl don't have to script it themselves."""
     def fake(system, user, *a, **kw):
         if system is planner.SURVEY_SYSTEM:
             return json.dumps(survey)
+        if system is planner.CRAWL_SYSTEM:
+            return json.dumps({"anomalies": []})
         name = user.split("\n", 1)[0].removeprefix("Area: ")
         return json.dumps(per_area[name])
     return fake
@@ -162,6 +192,8 @@ def test_one_failing_area_does_not_sink_the_plan(cfg, tmp_path, monkeypatch, cap
     def fake(system, user, *a, **kw):
         if system is planner.SURVEY_SYSTEM:
             return json.dumps(SURVEY)
+        if system is planner.CRAWL_SYSTEM:
+            return json.dumps({"anomalies": []})
         if user.startswith("Area: auth"):
             return "not json at all"
         return json.dumps([SHOP])
@@ -284,3 +316,121 @@ def test_gh_tools_lists_files_and_reads_content(monkeypatch):
     assert "node_modules" not in out and "src" not in out
     assert tools["read_file"][1]("app.py") == "routes"
     assert tools["read_file"][1]("missing.py").startswith("ERROR: no such file")
+
+
+# -- §IMPL-3 stage 4: crawl-persisted route inventory -------------------------
+# Absorbs the old standalone `explore` mode — wandering the app to find anomalies is now part
+# of building the plan, not a separate command.
+
+def test_crawl_returns_visited_routes_and_anomalies(cfg, tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+
+    class Visits(FakeCrawlBrowser):
+        def __init__(self, *a, **kw):
+            super().__init__(*a, **kw)
+            self.visited = ["/", "/about", "/checkout"]
+
+    monkeypatch.setattr(planner, "Browser", Visits)
+    monkeypatch.setattr(planner.llm, "tool_loop", lambda *a, **kw: json.dumps(
+        {"anomalies": [{"title": "Broken link", "severity": "minor",
+                        "detail": "About page 404s", "url": "/about"}]}))
+    routes, findings = planner.crawl(cfg)
+    assert routes == ["/", "/about", "/checkout"]
+    assert findings == [{"title": "Broken link", "severity": "minor",
+                         "detail": "About page 404s", "url": "/about"}]
+
+
+def test_crawl_clean_sweep_has_no_findings(cfg, tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr(planner.llm, "tool_loop", lambda *a, **kw: json.dumps({"anomalies": []}))
+    routes, findings = planner.crawl(cfg)
+    assert findings == []
+
+
+def test_crawl_survives_a_browser_crash(cfg, tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+
+    def boom(*a, **kw):
+        raise RuntimeError("no chromium")
+
+    monkeypatch.setattr(planner, "Browser", boom)
+    routes, findings = planner.crawl(cfg)
+    assert routes == [] and findings == []
+
+
+def test_crawl_tolerates_a_legacy_bare_array_reply(cfg, tmp_path, monkeypatch):
+    """The reply schema is an object with an 'anomalies' key; a stray bare-array reply (or any
+    other non-dict) must not crash the plan — same defensive posture as split_reply elsewhere."""
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr(planner.llm, "tool_loop", lambda *a, **kw: "[]")
+    routes, findings = planner.crawl(cfg)
+    assert findings == []
+
+
+def test_save_and_load_routes_roundtrip_sorted_and_deduped(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    assert planner.load_routes() == []
+    planner._save_routes(["/b", "/a", "/a", "/c"])
+    assert planner.load_routes() == ["/a", "/b", "/c"]
+    data = json.loads(planner.ROUTES_PATH.read_text(encoding="utf-8"))
+    assert data == {"version": planner.ROUTES_VERSION, "routes": ["/a", "/b", "/c"]}
+
+
+def test_append_crawl_findings_writes_to_appnotes(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    planner._append_crawl_findings([{"title": "Broken link", "severity": "minor",
+                                     "detail": "About page 404s", "url": "/about"}])
+    notes = planner.load_notes()
+    assert "Anomalies found while crawling" in notes
+    assert "Broken link" in notes and "/about" in notes and "About page 404s" in notes
+
+
+def test_append_crawl_findings_noop_when_empty(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    planner._append_crawl_findings([])
+    assert not planner.NOTES_PATH.exists()
+
+
+def test_append_crawl_findings_preserves_existing_notes(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    planner.NOTES_PATH.parent.mkdir(parents=True)
+    planner.NOTES_PATH.write_text("Rate limit: 5/s on /api\n", encoding="utf-8")
+    planner._append_crawl_findings([{"title": "Dead end", "detail": "no nav back"}])
+    notes = planner.load_notes()
+    assert "Rate limit: 5/s on /api" in notes and "Dead end" in notes
+
+
+def test_generate_persists_routes_and_prints_findings(cfg, tmp_path, monkeypatch, capsys):
+    monkeypatch.chdir(tmp_path)
+
+    class Visits(FakeCrawlBrowser):
+        def __init__(self, *a, **kw):
+            super().__init__(*a, **kw)
+            self.visited = ["/", "/shop"]
+
+    monkeypatch.setattr(planner, "Browser", Visits)
+
+    def fake(system, user, *a, **kw):
+        if system is planner.SURVEY_SYSTEM:
+            return json.dumps(SURVEY)
+        if system is planner.CRAWL_SYSTEM:
+            return json.dumps({"anomalies": [{"title": "Slow page", "severity": "minor",
+                                              "detail": "took 9s", "url": "/shop"}]})
+        name = user.split("\n", 1)[0].removeprefix("Area: ")
+        return json.dumps({"auth": [AUTH1], "shop": [SHOP]}[name])
+
+    monkeypatch.setattr(planner.llm, "tool_loop", fake)
+    planner.generate(cfg)
+    assert planner.load_routes() == ["/", "/shop"]
+    assert "Slow page" in planner.load_notes()
+    assert "[crawl] MINOR: Slow page" in capsys.readouterr().out
+
+
+def test_generate_review_mode_skips_the_crawl(cfg, tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr(planner.llm, "tool_loop",
+                        _two_phase(SURVEY, {"auth": [AUTH1], "shop": [SHOP]}))
+    calls = []
+    monkeypatch.setattr(planner, "crawl", lambda cfg, usage=None: calls.append(1) or ([], []))
+    planner.generate(cfg, review=True)
+    assert calls == []  # a review is a cheap preview; the crawl never runs

@@ -76,6 +76,31 @@ def test_upsert_pr_comment_patches_the_previously_marked_comment_not_a_new_one()
     assert method == "PATCH" and url.endswith("/comments/11") and body["body"].endswith("new")
 
 
+def test_upsert_pr_creates_when_no_open_pr_exists():
+    req = FakeRequest([
+        ("GET", "/pulls?head=o:qwatch/initial-plan", []),
+        ("POST", "/pulls", {"html_url": "https://github.com/o/r/pull/9"}),
+    ])
+    url = github_api.upsert_pr("o/r", "qwatch/initial-plan", "main", "tok", "title", "body",
+                               request=req)
+    assert url == "https://github.com/o/r/pull/9"
+    method, _, _, body = req.calls[-1]
+    assert method == "POST" and body["head"] == "qwatch/initial-plan" and body["base"] == "main"
+
+
+def test_upsert_pr_updates_the_existing_open_pr_not_a_duplicate():
+    req = FakeRequest([
+        ("GET", "/pulls?head=o:qwatch/initial-plan",
+         [{"number": 3, "html_url": "https://github.com/o/r/pull/3"}]),
+        ("PATCH", "/pulls/3", {}),
+    ])
+    url = github_api.upsert_pr("o/r", "qwatch/initial-plan", "main", "tok", "title", "body",
+                               request=req)
+    assert url == "https://github.com/o/r/pull/3"
+    method, urlpath, _, _ = req.calls[-1]
+    assert method == "PATCH" and urlpath.endswith("/pulls/3")
+
+
 def test_latest_deployment_url_returns_the_successful_environment_url():
     req = FakeRequest([
         ("GET", "/deployments?ref=", [{"id": 1}]),

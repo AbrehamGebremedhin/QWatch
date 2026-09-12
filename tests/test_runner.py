@@ -167,35 +167,6 @@ def test_expand_matrix_fans_out_and_suffixes_ids(cfg):
         ("firefox", "desktop"), ("firefox", "mobile")}
 
 
-# -- exploratory mode ---------------------------------------------------------
-
-def test_explore_maps_findings_to_results(browserless, monkeypatch, cfg, tmp_path):
-    monkeypatch.setattr(runner.llm, "tool_loop", lambda *a, **kw:
-                        '[{"title": "Broken link", "severity": "minor", '
-                        '"detail": "About page 404s", "url": "/about"}]')
-    results = runner.explore(cfg, tmp_path)
-    assert len(results) == 1
-    r = results[0]
-    assert r["id"] == "explore-1" and r["verdict"] == "fail" and r["severity"] == "minor"
-    assert "About page 404s" in r["reason"]
-    assert r["evidence"] == ["HTTP 500: GET /api/x"]  # carried from the browser session
-
-
-def test_explore_clean_sweep_is_a_pass(browserless, monkeypatch, cfg, tmp_path):
-    monkeypatch.setattr(runner.llm, "tool_loop", lambda *a, **kw: "[]")
-    results = runner.explore(cfg, tmp_path)
-    assert len(results) == 1 and results[0]["verdict"] == "pass"
-    assert results[0]["id"] == "explore-clean"
-
-
-def test_explore_area_focuses_prompt(browserless, monkeypatch, cfg, tmp_path):
-    seen = {}
-    monkeypatch.setattr(runner.llm, "tool_loop",
-                        lambda system, user, *a, **kw: seen.update(user=user) or "[]")
-    runner.explore(cfg, tmp_path, area="checkout")
-    assert "checkout" in seen["user"]
-
-
 # -- sign-off memo ------------------------------------------------------------
 
 def test_signoff_returns_memo(monkeypatch, cfg):

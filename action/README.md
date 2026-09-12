@@ -15,9 +15,16 @@ move to its own repository later without a code change.
 2. Resolves the URL to test — an explicit `target-url` input, a `target-url-template` with
    `{repo}`/`{pr}`/`{sha}` substitution, or (opt-in) polling GitHub's `deployment_status` for the
    ref being tested.
-3. If no `.qwatch/testplan.json` is committed yet, runs `qwatch plan` and posts a neutral Check
-   Run asking you to review and commit the plan — the first run proposes, it never silently starts
-   grading against a plan nobody has seen.
+3. If no `.qwatch/testplan.json` is committed yet, runs `qwatch plan` — which also crawls the
+   live app for a route inventory and any anomalies it notices along the way
+   (`docs/IMPL-3-PHASED-PLAN.md` Stage 4) — then commits the result to a `qwatch/initial-plan`
+   branch and opens (or updates) a pull request against your default branch, linked from a
+   neutral Check Run. The first run proposes a *reviewable diff*, never a silent first commit and
+   never a plan that evaporates when the ephemeral CI checkout is thrown away. Needs
+   `contents: write` on the workflow token; without it, the Check Run falls back to naming the
+   file for you to commit by hand. This covers the first-ever plan on a fresh repo — the Action
+   has no input yet for triggering a `--changes`-driven re-plan of an *existing* plan; that stays
+   a local `qwatch run --changes "..."` workflow.
 4. Otherwise runs `qwatch run`. On a pull request this adds `--history-only-read`
    (`docs/IMPL-2-BLOCKING-DEFECTS.md` 2C): a PR's results are classified against the committed
    history, but never written back to it — that write belongs to default-branch runs only, which
@@ -45,9 +52,9 @@ on:
     branches: [main]
 
 permissions:
-  contents: write    # only used by default-branch runs, to commit history.json back
+  contents: write    # push the initial-plan branch, and default-branch runs' history.json commit
   checks: write
-  pull-requests: write
+  pull-requests: write   # the PR comment, and opening/updating the initial-plan review PR
 
 jobs:
   qwatch:
@@ -55,7 +62,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
-          persist-credentials: true   # needed for the default-branch history commit
+          persist-credentials: true   # needed to push the plan-review / history-commit branches
 
       # Point this at wherever your own deploy step publishes a preview URL —
       # target-url-template or wait-for-deployment are the alternatives to a literal value.

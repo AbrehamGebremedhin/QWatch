@@ -25,10 +25,11 @@ backward-compatible default) is not breaking.
 | `testplan.json` | `qwatch plan` | `{"version": N, "cases": [...]}`. A bare JSON array (no `version` key) is the pre-version format and is still read. | ✅ (`planner.PLAN_VERSION`) |
 | `history.json` | `qwatch run`/`retest` | `{test_id: [{run, verdict, duration, cost, commit, error?}, ...], "__version__": N}`. `__version__` is a reserved key, never a test id. | ✅ (`history.VERSION`) |
 | `known-issues.json` | the human | `[{"id": ..., "note": ...}]` | not yet — small and hand-edited; add if it ever grows a second field |
-| `appnotes.md` | `qwatch plan` | Markdown, no schema | n/a |
-| `results.json` | `qwatch run`/`retest`/`explore` | `{time, target, model, browser, results: [...], auth_expired?: true}`. Each result carries `id`, `verdict`, `reason`, and on failure `severity`/`actual`/`repro`/`evidence`; environment/auth-expired outcomes carry `error: true` instead of a severity. | not yet — additive so far; add a version field before the first breaking change |
+| `appnotes.md` | `qwatch plan` | Markdown, no schema — also carries an "Anomalies found while crawling" section when the crawl (§IMPL-3 stage 4) notices any | n/a |
+| `routes.json` | `qwatch plan` (crawl phase) | `{"version": N, "routes": [...]}` — the crawl-discovered route inventory `report.py` diffs a run's exercised paths against for the coverage gap | ✅ (`planner.ROUTES_VERSION`) |
+| `results.json` | `qwatch run`/`retest` | `{time, target, model, browser, results: [...], auth_expired?: true}`. Each result carries `id`, `verdict`, `reason`, and on failure `severity`/`actual`/`repro`/`evidence`; environment/auth-expired outcomes carry `error: true` instead of a severity. | not yet — additive so far; add a version field before the first breaking change |
 | `progress.json` | `qwatch run` (live, per run dir) | `{cases: [{id, status, ...}]}`, mutated in place while a run executes | n/a — ephemeral, mid-run only, never read after the run ends |
-| `report.md`/`report.html`/`junit.xml` | `qwatch run`/`retest`/`explore` | Rendered output for humans and CI systems (JUnit is the stable one, by definition of the format it implements) | n/a — presentation, not a contract |
+| `report.md`/`report.html`/`junit.xml` | `qwatch run`/`retest` | Rendered output for humans and CI systems (JUnit is the stable one, by definition of the format it implements) | n/a — presentation, not a contract |
 | `auth.json` | `qwatch auth` (or the cloud worker, decrypted) | Playwright's own `storage_state` format (`{cookies, origins}`) | owned by Playwright, not this project |
 
 A version field's job is narrow: let a future incompatible shape change be migrated (`if "version"
@@ -50,9 +51,11 @@ exception on failure; there is no enumerated non-zero set for them the way there
 ### CLI subcommands and their flags
 
 `plan [--review]`, `run [--area|--test|--tag|--changes|--history-only-read]`, `retest
-[--history-only-read]`, `auth`, `init`, `explore [--area]`, `agent [--server --token --path --map
---once --poll]`. Adding a new optional flag is not breaking; removing one, or changing what an
-existing flag does, is.
+[--history-only-read]`, `auth`, `init`, `agent [--server --token --path --map --once --poll]`.
+`explore` was retired (§IMPL-3 stage 4, folded into `plan`'s crawl phase) — removing a subcommand
+is exactly the kind of change this document exists to make deliberate rather than incidental, and
+it happened before the first public release. Adding a new optional flag is not breaking; removing
+one, or changing what an existing flag does, is.
 
 ## What's explicitly not covered (free to change without notice)
 

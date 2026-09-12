@@ -36,11 +36,17 @@ uv run qwatch run --test login-works   # only one test
 uv run qwatch run --tag smoke          # only the critical-path cases
 uv run qwatch retest                   # re-run only what's currently failing
 uv run qwatch auth                     # log in once (Google/SSO) in a real browser; tests reuse it
-uv run qwatch explore                  # scriptless exploratory testing — hunt for anomalies, no plan
-uv run qwatch explore --area checkout  # ...focused on one area
+uv run qwatch init                     # scaffold qwatch.toml + .qwatch/ in a new repo
 uv run qwatch run --area checkout --changes "rewrote coupon validation to server-side"
                                        # update plan for that area first, then run it
 ```
+
+`qwatch plan` also crawls the live app breadth-first to build a route inventory
+(`.qwatch/routes.json`) and flag anomalies it notices along the way — the old standalone
+`qwatch explore` command is gone; wandering the app for anomalies is now part of planning, not
+a separate step to remember. Anomalies land in `appnotes.md` and print at plan time; the route
+inventory turns the report's coverage section into a real gap — untested routes, not just
+exercised ones.
 
 Reports: `report.md` + `results.json` + screenshots always; add `"html"`, `"telegram"`,
 `"slack"`, `"discord"` to `channels` in qwatch.toml for more (secrets via env
