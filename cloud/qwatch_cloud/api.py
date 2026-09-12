@@ -172,6 +172,7 @@ class RepoUpdate(BaseModel):
     enabled_areas: str | None = None   # comma-separated; '' = all areas
     qa_on_commit: int | None = None
     execution: str | None = None
+    init_script: str | None = None     # write-only — never returned, see PUBLIC_REPO_FIELDS
 
 
 def _check_hosted_url(url):
@@ -199,8 +200,14 @@ PUBLIC_REPO_FIELDS = ("id", "provider", "full_name", "target_url", "branches",
 
 
 def _public_repo(repo):
-    """Only the repo's own configuration — tenant_id and runner_id are internal."""
-    return {k: repo[k] for k in PUBLIC_REPO_FIELDS}
+    """Only the repo's own configuration — tenant_id and runner_id are internal.
+    auth_state_enc, init_script, hook_setup and hook_teardown never round-trip (§IMPL-2 2B.1):
+    they are either a live session secret or shell commands, write-only once stored. has_auth /
+    auth_state_updated are the safe, derived facts a settings UI needs instead."""
+    out = {k: repo[k] for k in PUBLIC_REPO_FIELDS}
+    out["has_auth"] = bool(repo.get("auth_state_enc"))
+    out["auth_state_updated"] = repo.get("auth_state_updated")
+    return out
 
 
 @app.get("/repos")
@@ -239,6 +246,35 @@ def configure_repo(repo_id: str, req: RepoUpdate, tenant=Depends(auth)):
         _check_hosted_url(fields["target_url"])
     if fields:
         db.update_repo(repo_id, **fields)
+    return _public_repo(db.get_repo(repo_id))
+
+
+# -- per-repo authentication (§IMPL-2 2B.1) ------------------------------------
+# A saved Playwright storage-state is a live, already-authenticated session — the platform's
+# most sensitive custodied secret (docs/IMPL-2-BLOCKING-DEFECTS.md, "Sequencing and risk"). It
+# gets its own endpoint, separate from PATCH /repos/{id}, specifically so it can never round-trip:
+# GET /repos/{id} reports has_auth/auth_state_updated only, never the state itself.
+
+@app.put("/repos/{repo_id}/auth")
+async def set_repo_auth(repo_id: str, request: Request, tenant=Depends(auth)):
+    _owned_repo(repo_id, tenant)
+    body = await request.body()
+    try:
+        parsed = json.loads(body)
+    except json.JSONDecodeError:
+        raise HTTPException(400, "not valid JSON")
+    if not isinstance(parsed, dict) or not ("cookies" in parsed or "origins" in parsed):
+        raise HTTPException(400, "not a Playwright storage-state file — expected 'cookies' or "
+                                 "'origins' (produced by `qwatch auth`)")
+    db.update_repo(repo_id, auth_state_enc=security.encrypt(body.decode("utf-8")),
+                   auth_state_updated=time.time())
+    return _public_repo(db.get_repo(repo_id))
+
+
+@app.delete("/repos/{repo_id}/auth")
+def delete_repo_auth(repo_id: str, tenant=Depends(auth)):
+    _owned_repo(repo_id, tenant)
+    db.update_repo(repo_id, auth_state_enc=None, auth_state_updated=None)
     return _public_repo(db.get_repo(repo_id))
 
 
@@ -395,7 +431,10 @@ def agent_progress(jid: str, req: AgentProgress, tenant=Depends(auth)):
     if req.progress.get("cases") and req.run_dir:
         if not RUN_DIR_RE.match(req.run_dir):
             raise HTTPException(400, "invalid run dir")  # agent-supplied: never a path fragment
-        dest = config.storage_root() / tenant["id"] / jid / ".qwatch" / "runs" / req.run_dir
+        # per-repo, matching where the final /result upload extracts to (§IMPL-2 2A) — otherwise
+        # a live poll during a local run would look in a directory this never wrote to
+        dest = (config.storage_root() / tenant["id"] / (job.get("repo_id") or jid)
+               / ".qwatch" / "runs" / req.run_dir)
         dest.mkdir(parents=True, exist_ok=True)
         tmp = dest / "progress.json.tmp"
         tmp.write_text(json.dumps(req.progress), encoding="utf-8")
@@ -426,16 +465,23 @@ async def agent_result(jid: str, request: Request, error: str = "", tenant=Depen
     if error:
         db.update_job(jid, status="failed", error=error[:500], finished=time.time())
         return {"ok": True}
-    dest = config.storage_root() / tenant["id"] / jid
-    dest.mkdir(parents=True, exist_ok=True)
+    repo_id = job.get("repo_id")
     body = await request.body()
-    if body:
-        _safe_extract(io.BytesIO(body), dest)
-    logf = dest / ".qwatch" / "agent.log"
-    cost, run_dir = worker._collect(dest)
-    if job["repo_id"] and not db.get_plan(job["repo_id"]):
-        worker._persist_plan(dest, job["repo_id"], job.get("commit_sha"))  # plan-once for local too
-    db.update_job(jid, status="done", cost=cost, run_dir=str(run_dir) if run_dir else None,
+    # per-repo (§IMPL-2 2A), and locked against a concurrent hosted run or another local upload
+    # for the same repo — both write into this same shared .qwatch/ tree
+    with worker._lock_for(repo_id or jid):
+        dest = config.storage_root() / tenant["id"] / (repo_id or jid)
+        dest.mkdir(parents=True, exist_ok=True)
+        if body:
+            _safe_extract(io.BytesIO(body), dest)
+        logf = dest / ".qwatch" / "agent.log"
+        cost, run_dir, auth_expired = worker._collect(dest)
+        if repo_id and not db.get_plan(repo_id):
+            worker._persist_plan(dest, repo_id, job.get("commit_sha"))  # plan-once for local too
+        worker._sweep_runs(dest)
+    db.update_job(jid, status="auth_expired" if auth_expired else "done", cost=cost,
+                  run_dir=str(run_dir) if run_dir else None,
+                  error=worker.AUTH_EXPIRED_ERROR if auth_expired else None,
                   log=logf.read_text(encoding="utf-8", errors="replace") if logf.exists() else None,
                   finished=time.time())
     return {"ok": True, "cost": cost}
@@ -594,7 +640,7 @@ def get_run(jid: str, if_none_match: str = Header(None), tenant=Depends(auth)):
     body = {**{k: job[k] for k in PUBLIC_JOB_FIELDS},
             "has_report": _has_report(job),
             "execution": repo["execution"] if repo else "hosted",
-            "cases": worker.read_cases(tenant["id"], jid, job["run_dir"])}
+            "cases": worker.read_cases(tenant["id"], jid, job["run_dir"], repo_id=job["repo_id"])}
     payload = json.dumps(body, default=str)
     etag = '"' + hashlib.sha256(payload.encode()).hexdigest()[:32] + '"'
     if if_none_match and etag in [t.strip() for t in if_none_match.split(",")]:

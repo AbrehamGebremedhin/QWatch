@@ -1,7 +1,8 @@
 "use client";
 
 import { useParams, useRouter } from "next/navigation";
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
+import { KeyRound, Loader2, Trash2, Upload } from "lucide-react";
 import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -9,6 +10,7 @@ import { Label } from "@/components/ui/label";
 import { Skeleton } from "@/components/ui/skeleton";
 import { Switch } from "@/components/ui/switch";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
+import { Textarea } from "@/components/ui/textarea";
 import { AreaChannelToggle } from "@/components/area-channel-toggle";
 import { EmptyState, ErrorState, PageFrame } from "@/components/page-frame";
 import { RadioCards } from "@/components/radio-cards";
@@ -19,7 +21,9 @@ import { VerdictChip } from "@/components/verdict-chip";
 import {
   areaSet,
   encodeAreas,
+  useDeleteRepoAuth,
   usePlan,
+  usePutRepoAuth,
   useRepo,
   useRunningRuns,
   useRuns,
@@ -203,6 +207,139 @@ function SettingsTab({ repo, armedIsLive }: { repo: Repo; armedIsLive: boolean }
           { value: "local", label: "Local", hint: "A runner on your machine drives localhost." },
         ]}
       />
+
+      <AuthSection repo={repo} />
+      <InitScriptSection repo={repo} />
+    </div>
+  );
+}
+
+// -- authentication (§IMPL-2 2B.1) --------------------------------------------
+
+function AuthSection({ repo }: { repo: Repo }) {
+  const putAuth = usePutRepoAuth(repo.id);
+  const deleteAuth = useDeleteRepoAuth(repo.id);
+  const fileRef = useRef<HTMLInputElement>(null);
+
+  const onFile = async (file: File) => {
+    const text = await file.text();
+    try {
+      JSON.parse(text); // a quick sanity check; the API does the real structural validation
+    } catch {
+      toast.error(`${file.name} isn't valid JSON`);
+      return;
+    }
+    try {
+      await putAuth.mutateAsync(text);
+      toast.success("Session uploaded");
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : "could not upload the session");
+    }
+  };
+
+  return (
+    <div>
+      <div className="eyebrow mb-2 flex items-center gap-1.5">
+        <KeyRound className="size-3.5" />
+        Authentication
+      </div>
+      <div className="rounded-[3px] border border-hairline bg-ink-raised p-4">
+        <div className="flex items-start justify-between gap-3">
+          <p className="text-[13px] text-bone-dim">
+            {repo.has_auth ? (
+              <>
+                Configured
+                {repo.auth_state_updated ? ` — updated ${timeAgo(repo.auth_state_updated)}` : ""}.
+                Cases past a login wall run signed in.
+              </>
+            ) : (
+              "Not configured — cases past a login wall run logged out."
+            )}
+          </p>
+          {repo.has_auth ? (
+            <Button
+              size="sm"
+              variant="outline"
+              disabled={deleteAuth.isPending}
+              onClick={async () => {
+                try {
+                  await deleteAuth.mutateAsync();
+                  toast.success("Session removed");
+                } catch (err) {
+                  toast.error(err instanceof Error ? err.message : "could not remove the session");
+                }
+              }}
+            >
+              {deleteAuth.isPending ? <Loader2 className="animate-spin" /> : <Trash2 />}
+              Remove
+            </Button>
+          ) : null}
+        </div>
+        <p className="mt-3 text-[12px] text-bone-dim">
+          Run <code className="font-mono">qwatch auth</code> against this target from a machine
+          that can reach it, then upload the <code className="font-mono">.qwatch/auth.json</code>{" "}
+          it saves. It&apos;s a live session — encrypted at rest, and never shown again once
+          uploaded.
+        </p>
+        <input
+          ref={fileRef}
+          type="file"
+          accept="application/json,.json"
+          className="hidden"
+          onChange={(e) => {
+            const file = e.target.files?.[0];
+            if (file) onFile(file);
+            e.target.value = "";
+          }}
+        />
+        <Button
+          size="sm"
+          variant="outline"
+          className="mt-3"
+          disabled={putAuth.isPending}
+          onClick={() => fileRef.current?.click()}
+        >
+          {putAuth.isPending ? <Loader2 className="animate-spin" /> : <Upload />}
+          Upload session file
+        </Button>
+      </div>
+    </div>
+  );
+}
+
+function InitScriptSection({ repo }: { repo: Repo }) {
+  const update = useUpdateRepo(repo.id);
+  const [script, setScript] = useState("");
+
+  return (
+    <div>
+      <Label htmlFor="init-script" className="eyebrow mb-2 block">
+        Init script <span className="normal-case text-bone-dim">(optional)</span>
+      </Label>
+      <Textarea
+        id="init-script"
+        rows={3}
+        placeholder="localStorage.setItem('token', '...')"
+        value={script}
+        onChange={(e) => setScript(e.target.value)}
+        onBlur={async () => {
+          if (!script) return;
+          try {
+            await update.mutateAsync({ init_script: script });
+            toast.success("Init script saved");
+            setScript("");
+          } catch (err) {
+            toast.error(err instanceof Error ? err.message : "could not save the init script");
+          }
+        }}
+        className="font-mono text-[13px]"
+      />
+      <p className="mt-2 text-[13px] text-bone-dim">
+        JavaScript run before app code on every page load — for apps where a token in{" "}
+        <code className="font-mono">localStorage</code> is all it takes. Write-only: it never
+        appears here again once saved, since it can carry a secret. Leave blank to keep the
+        current value.
+      </p>
     </div>
   );
 }

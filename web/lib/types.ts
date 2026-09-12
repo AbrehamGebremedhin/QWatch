@@ -1,7 +1,16 @@
 // Mirrors the Phase 6 API payloads (cloud/qwatch_cloud/api.py). Kept hand-written and small —
 // ponytail: no codegen for nine shapes; regenerate the day the API grows an OpenAPI consumer.
 
-export type RunStatus = "queued" | "running" | "done" | "failed" | "cancelling" | "cancelled";
+export type RunStatus =
+  | "queued"
+  | "running"
+  | "done"
+  | "failed"
+  | "cancelling"
+  | "cancelled"
+  // a stopped run, not a failed one: too many pre-authenticated cases hit a login page, so the
+  // engine gave up early rather than reporting a wall of blocker-severity defects (§IMPL-2 2B.2)
+  | "auth_expired";
 export type Verdict = "pass" | "fail" | "flaky" | "skip" | "running" | "queued";
 export type Execution = "hosted" | "local";
 export type Tier = "free" | "pro" | "max";
@@ -50,7 +59,14 @@ export type Repo = {
   created: number;
   /** §8.10 — 0 once the GitHub App installation is gone. Absent until that webhook lands. */
   connected?: number;
+  /** §IMPL-2 2B.1 — derived facts only; the saved session itself never round-trips. */
+  has_auth: boolean;
+  auth_state_updated: number | null;
 };
+
+/** PATCH-only field: init_script is write-only, like the auth state, and never comes back on a
+ * GET — it can embed a token. Kept off `Repo` so nothing renders it by accident. */
+export type RepoConfigWrite = Partial<Repo> & { init_script?: string };
 
 export type PlanCase = {
   id: string;
@@ -113,5 +129,5 @@ export type LogChunk = {
   gap?: boolean;
 };
 
-export const TERMINAL: RunStatus[] = ["done", "failed", "cancelled"];
+export const TERMINAL: RunStatus[] = ["done", "failed", "cancelled", "auth_expired"];
 export const isTerminal = (s: RunStatus) => TERMINAL.includes(s);

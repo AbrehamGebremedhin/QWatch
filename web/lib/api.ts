@@ -61,6 +61,9 @@ export const post = <T>(path: string, body?: unknown) =>
 export const patch = <T>(path: string, body: unknown) =>
   api<T>(path, { method: "PATCH", body: JSON.stringify(body) });
 
+/** Raw-body PUT — for uploading a Playwright storage-state file verbatim, not a JS object. */
+export const putRaw = <T>(path: string, body: string) => api<T>(path, { method: "PUT", body });
+
 export const del = <T>(path: string) => api<T>(path, { method: "DELETE" });
 
 /**

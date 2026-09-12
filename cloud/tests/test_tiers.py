@@ -43,6 +43,17 @@ def test_toml_escapes_paths_with_backslashes():
     assert cfg["target"]["repo"] == "C:\\proj\\a"
 
 
+def test_engine_config_carries_auth_state_and_init_script_when_configured():
+    c = tiers.engine_config("pro", JOB, has_auth=True, init_script="localStorage.setItem('t','1')")
+    assert c["browser"]["auth_state"] == ".qwatch/auth.json"
+    assert c["browser"]["init_script"] == "localStorage.setItem('t','1')"
+
+
+def test_engine_config_omits_auth_state_when_not_configured():
+    c = tiers.engine_config("pro", JOB)
+    assert c["browser"]["auth_state"] == "" and c["browser"]["init_script"] == ""
+
+
 def test_secret_custody_is_gated_by_tier():
     enc = security.encrypt("ghp_secret")
     # free tier stores no token normally, but even if one exists it's never decrypted into a process

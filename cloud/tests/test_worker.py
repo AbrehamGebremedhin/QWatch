@@ -2,9 +2,13 @@
 The plan step goes through subprocess.run; the run step streams via subprocess.Popen."""
 
 import json
+import threading
+import time
 import tomllib
 from pathlib import Path
 from types import SimpleNamespace as NS
+
+import pytest
 
 from qwatch_cloud import db, security, worker
 
@@ -59,7 +63,7 @@ def test_stored_plan_is_reused_and_areas_and_ref_written(monkeypatch):
     worker.execute_job(jid)
 
     assert calls == ["run"]  # stored plan reused — no `plan` call
-    workdir = worker.config.storage_root() / tid / jid
+    workdir = worker.config.storage_root() / tid / rid  # per-repo, not per-job (§IMPL-2 2A)
     assert (workdir / ".qwatch" / "testplan.json").read_text(encoding="utf-8") == '[{"id":"stored","area":"auth"}]'
     cfg = tomllib.loads((workdir / "qwatch.toml").read_text(encoding="utf-8"))
     assert cfg["plan"]["areas"] == ["auth"] and cfg["target"]["ref"] == "c0ffee"
@@ -111,7 +115,191 @@ def test_configured_channels_flow_into_config_and_env(monkeypatch):
     monkeypatch.setattr(worker, "_run_streaming", fake_stream)
     worker.execute_job(jid)
 
-    cfg = tomllib.loads((worker.config.storage_root() / tid / jid / "qwatch.toml").read_text(encoding="utf-8"))
+    cfg = tomllib.loads((worker.config.storage_root() / tid / rid / "qwatch.toml").read_text(encoding="utf-8"))
     assert "telegram" in cfg["report"]["channels"]           # channel enabled for the run
     assert cfg["notify"]["telegram"]["chat_id"] == "555"     # non-secret config in the toml
     assert captured["env"]["TELEGRAM_BOT_TOKEN"] == "bot-secret"  # secret only in the env
+
+
+# -- §IMPL-2 2A: per-repo workdir, memory, locking, retention -----------------
+
+def test_workdir_is_per_repo_so_history_persists_across_runs(monkeypatch):
+    """The whole point of 2A: two runs of the same repo must land in the same directory, or
+    .qwatch/history.json a real engine run wrote is wiped out by the next job."""
+    tid = db.create_tenant("acme", "h", tier="pro")
+    rid = db.create_repo(tid, "owner/site", "https://x.example.com")
+    db.save_plan(rid, '[{"id":"t1","area":"auth"}]')
+    jid1 = db.create_job(tid, "owner/site", "https://x.example.com", repo_id=rid)
+    jid2 = db.create_job(tid, "owner/site", "https://x.example.com", repo_id=rid)
+
+    def fake_stream(jid_, args, workdir, env, timeout, tenant_id=None):
+        # stand in for what a real `qwatch run` does to history.json: read, append, write back
+        hist_path = Path(workdir) / ".qwatch" / "history.json"
+        hist = json.loads(hist_path.read_text(encoding="utf-8")) if hist_path.exists() else {}
+        hist.setdefault("t1", []).append({"run": jid_, "verdict": "fail", "commit": ""})
+        hist_path.write_text(json.dumps(hist), encoding="utf-8")
+        rd = Path(workdir) / ".qwatch" / "runs" / jid_
+        rd.mkdir(parents=True, exist_ok=True)
+        (rd / "results.json").write_text('{"results":[{"cost":0.0}]}', encoding="utf-8")
+        return 1, "fail"
+
+    monkeypatch.setattr(worker, "_run_streaming", fake_stream)
+    worker.execute_job(jid1)
+    worker.execute_job(jid2)
+
+    workdir = worker.config.storage_root() / tid / rid
+    hist = json.loads((workdir / ".qwatch" / "history.json").read_text(encoding="utf-8"))
+    assert len(hist["t1"]) == 2  # both runs landed in the SAME history file — no amnesia
+
+
+def test_adhoc_run_without_repo_id_stays_per_job(monkeypatch):
+    tid = db.create_tenant("acme", "h", tier="pro")
+    jid = db.create_job(tid, "owner/site", "https://x.example.com")  # no repo_id
+    calls = _fake_engine(monkeypatch)
+    worker.execute_job(jid)
+    assert calls == ["plan", "run"]
+    assert (worker.config.storage_root() / tid / jid / "qwatch.toml").exists()
+
+
+def test_same_repo_runs_are_serialized_by_the_workdir_lock(monkeypatch):
+    tid = db.create_tenant("acme", "h", tier="pro")
+    rid = db.create_repo(tid, "owner/site", "https://x.example.com")
+    db.save_plan(rid, '[{"id":"t1","area":"auth"}]')
+    jid1 = db.create_job(tid, "owner/site", "https://x.example.com", repo_id=rid)
+    jid2 = db.create_job(tid, "owner/site", "https://x.example.com", repo_id=rid)
+
+    active, max_seen, guard = [], [], threading.Lock()
+
+    def fake_stream(jid_, args, workdir, env, timeout, tenant_id=None):
+        with guard:
+            active.append(jid_)
+            max_seen.append(len(active))
+        time.sleep(0.05)
+        rd = Path(workdir) / ".qwatch" / "runs" / jid_
+        rd.mkdir(parents=True, exist_ok=True)
+        (rd / "results.json").write_text('{"results":[]}', encoding="utf-8")
+        with guard:
+            active.remove(jid_)
+        return 0, "ok"
+
+    monkeypatch.setattr(worker, "_run_streaming", fake_stream)
+    t1 = threading.Thread(target=worker.execute_job, args=(jid1,))
+    t2 = threading.Thread(target=worker.execute_job, args=(jid2,))
+    t1.start()
+    t2.start()
+    t1.join()
+    t2.join()
+    assert max(max_seen) == 1  # never overlapped despite running on two threads
+
+
+def test_sweep_runs_keeps_last_n_and_preserves_referenced_dirs(tmp_path, monkeypatch):
+    monkeypatch.setattr(worker, "RUN_RETENTION", 3)
+    runs_dir = tmp_path / ".qwatch" / "runs"
+    for i in range(5):
+        (runs_dir / f"run-{i}").mkdir(parents=True)
+    tid = db.create_tenant("acme", "h")
+    jid = db.create_job(tid, "o/r", "https://x.example.com")
+    db.update_job(jid, run_dir=str(runs_dir / "run-0"))  # an old report link — must survive
+
+    worker._sweep_runs(tmp_path)
+
+    remaining = {p.name for p in runs_dir.iterdir()}
+    assert remaining == {"run-0", "run-2", "run-3", "run-4"}
+
+
+def test_sweep_runs_noop_when_under_the_limit(tmp_path):
+    runs_dir = tmp_path / ".qwatch" / "runs"
+    (runs_dir / "run-0").mkdir(parents=True)
+    worker._sweep_runs(tmp_path)
+    assert (runs_dir / "run-0").exists()
+
+
+# -- §IMPL-2 2B: per-repo auth state ------------------------------------------
+
+def test_execute_job_writes_and_cleans_up_auth_state(monkeypatch):
+    tid = db.create_tenant("acme", "h", tier="pro")
+    rid = db.create_repo(tid, "owner/site", "https://x.example.com")
+    db.update_repo(rid, auth_state_enc=security.encrypt('{"cookies":[]}'), init_script="x=1")
+    db.save_plan(rid, '[{"id":"t1","area":"auth"}]')
+    jid = db.create_job(tid, "owner/site", "https://x.example.com", repo_id=rid)
+
+    seen = {}
+
+    def fake_stream(jid_, args, workdir, env, timeout, tenant_id=None):
+        auth_path = Path(workdir) / ".qwatch" / "auth.json"
+        seen["existed_during_run"] = auth_path.exists()
+        seen["content"] = auth_path.read_text(encoding="utf-8") if auth_path.exists() else None
+        seen["mode"] = auth_path.stat().st_mode & 0o777 if auth_path.exists() else None
+        rd = Path(workdir) / ".qwatch" / "runs" / "20260101-000000"
+        rd.mkdir(parents=True, exist_ok=True)
+        (rd / "results.json").write_text('{"results":[]}', encoding="utf-8")
+        return 0, "ok"
+
+    monkeypatch.setattr(worker, "_run_streaming", fake_stream)
+    worker.execute_job(jid)
+
+    assert seen["existed_during_run"] and seen["content"] == '{"cookies":[]}'
+    assert seen["mode"] == 0o600
+    workdir = worker.config.storage_root() / tid / rid
+    assert not (workdir / ".qwatch" / "auth.json").exists()  # deleted after the run
+    cfg = tomllib.loads((workdir / "qwatch.toml").read_text(encoding="utf-8"))
+    assert cfg["browser"]["auth_state"] == ".qwatch/auth.json"
+    assert cfg["browser"]["init_script"] == "x=1"
+
+
+def test_no_auth_state_file_when_repo_has_none_configured(monkeypatch):
+    tid = db.create_tenant("acme", "h", tier="pro")
+    rid = db.create_repo(tid, "owner/site", "https://x.example.com")
+    db.save_plan(rid, '[{"id":"t1","area":"auth"}]')
+    jid = db.create_job(tid, "owner/site", "https://x.example.com", repo_id=rid)
+
+    def fake_stream(jid_, args, workdir, env, timeout, tenant_id=None):
+        assert not (Path(workdir) / ".qwatch" / "auth.json").exists()
+        rd = Path(workdir) / ".qwatch" / "runs" / "20260101-000000"
+        rd.mkdir(parents=True, exist_ok=True)
+        (rd / "results.json").write_text('{"results":[]}', encoding="utf-8")
+        return 0, "ok"
+
+    monkeypatch.setattr(worker, "_run_streaming", fake_stream)
+    worker.execute_job(jid)
+    cfg = tomllib.loads(
+        (worker.config.storage_root() / tid / rid / "qwatch.toml").read_text(encoding="utf-8"))
+    assert cfg["browser"]["auth_state"] == "" and cfg["browser"]["init_script"] == ""
+
+
+def test_auth_state_cleaned_up_even_if_the_run_step_raises(monkeypatch):
+    tid = db.create_tenant("acme", "h", tier="pro")
+    rid = db.create_repo(tid, "owner/site", "https://x.example.com")
+    db.update_repo(rid, auth_state_enc=security.encrypt('{"cookies":[]}'))
+    db.save_plan(rid, '[{"id":"t1","area":"auth"}]')
+    jid = db.create_job(tid, "owner/site", "https://x.example.com", repo_id=rid)
+
+    def boom(*a, **kw):
+        raise RuntimeError("engine crashed")
+
+    monkeypatch.setattr(worker, "_run_streaming", boom)
+    with pytest.raises(RuntimeError):
+        worker.execute_job(jid)
+
+    workdir = worker.config.storage_root() / tid / rid
+    assert not (workdir / ".qwatch" / "auth.json").exists()
+
+
+def test_execute_job_marks_auth_expired_status(monkeypatch):
+    tid = db.create_tenant("acme", "h", tier="pro")
+    rid = db.create_repo(tid, "owner/site", "https://x.example.com")
+    db.save_plan(rid, '[{"id":"t1","area":"auth"}]')
+    jid = db.create_job(tid, "owner/site", "https://x.example.com", repo_id=rid)
+
+    def fake_stream(jid_, args, workdir, env, timeout, tenant_id=None):
+        rd = Path(workdir) / ".qwatch" / "runs" / "20260101-000000"
+        rd.mkdir(parents=True, exist_ok=True)
+        (rd / "results.json").write_text(
+            '{"results":[{"cost":0.01}],"auth_expired":true}', encoding="utf-8")
+        return 3, "stopped"
+
+    monkeypatch.setattr(worker, "_run_streaming", fake_stream)
+    worker.execute_job(jid)
+    job = db.get_job(jid)
+    assert job["status"] == "auth_expired"
+    assert "expired" in job["error"].lower()

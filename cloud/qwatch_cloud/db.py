@@ -46,6 +46,16 @@ def connect():
 MIGRATIONS = [
     "alter table jobs add column last_heartbeat real",
     "alter table repos add column connected integer default 1",
+    # §IMPL-2 2B.1 — a saved Playwright storage-state (Fernet-encrypted) and when it was last
+    # uploaded, so hosted runs can authenticate. §2B.3 — hook_setup/hook_teardown are stored but
+    # inert on the interim hosted path (executing customer shell in the shared worker container
+    # is exactly the isolation problem docs/IMPL-1-CUTS-AND-HOLDS.md B.1 marked not-applicable);
+    # their real home is the repo's own qwatch.toml under CI execution (2C).
+    "alter table repos add column auth_state_enc text",
+    "alter table repos add column auth_state_updated real",
+    "alter table repos add column init_script text default ''",
+    "alter table repos add column hook_setup text default ''",
+    "alter table repos add column hook_teardown text default ''",
 ]
 
 
@@ -200,6 +210,13 @@ def get_job(jid, tenant_id=None):
     with connect() as c:
         r = c.execute(q, args).fetchone()
     return dict(r) if r else None
+
+
+def run_dir_referenced(run_dir):
+    """Whether any job still points at this run directory via `run_dir` — the retention sweep
+    (§IMPL-2 2A) must never delete one a report link still serves."""
+    with connect() as c:
+        return c.execute("select 1 from jobs where run_dir=? limit 1", (run_dir,)).fetchone() is not None
 
 
 def jobs_this_month(tenant_id):

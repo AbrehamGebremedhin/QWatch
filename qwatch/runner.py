@@ -27,11 +27,16 @@ the evidence rather than guessed: the Retry-After value shown in ISSUES DETECTED
 one, otherwise the limit window documented in the app-behaviour notes above (a "5 requests per
 minute" limit means 60). Only omit it if neither source says anything.
 
+A SESSION CAN EXPIRE. If this test was told the browser starts pre-authenticated, but a page
+that should show the signed-in app instead shows a login/sign-in form, that is a stale session,
+not a product defect: set "auth_expired": true and describe what you saw in "reason" — do not
+fail the case on it.
+
 When done, reply (no tool call) with ONLY JSON:
 {"verdict": "pass" | "fail", "reason": "one or two sentences citing what you observed",
  "severity": "blocker" | "major" | "minor" | "cosmetic",
  "actual": "what actually happened, contrasted with the expected outcome",
- "environment": false, "retry_after": 0,
+ "environment": false, "retry_after": 0, "auth_expired": false,
  "repro": ["numbered steps a developer can follow on a FRESH account"]}
 severity and actual are for failures only — severity rates user impact: blocker = core flow
 unusable, major = feature broken, minor = wrong but usable, cosmetic = visual/text only.
@@ -71,7 +76,10 @@ def run_case(case, cfg, run_dir):
     init_script = cfg["browser"].get("init_script", "") if preauth else ""
     auth_state = cfg["browser"].get("auth_state", "") if preauth else ""
     if init_script or auth_state:
-        user += "\nNote: the browser session is pre-authenticated — treat any 'log in' step as already satisfied."
+        user += ("\nNote: the browser session is pre-authenticated — treat any 'log in' step as "
+                 "already satisfied. If a page shows a login/sign-in form instead of the signed-in "
+                 "app, the saved session has likely expired — set \"auth_expired\": true rather "
+                 "than failing the case.")
     result = dict(case, steps=[])
     usage = {}
     t0 = time.monotonic()
@@ -99,6 +107,11 @@ def run_case(case, cfg, run_dir):
                             # app's own cool-off, and don't dress it up as a severity-rated bug
                             result["error"] = result["environment"] = True
                             result["retry_after"] = verdict.get("retry_after") or 0
+                        elif verdict.get("auth_expired"):
+                            # a stale saved session, not a product defect: no severity, no repro,
+                            # no filed issue — history.classify treats error=True as infra, which
+                            # is exactly the "not a new failure" read this needs
+                            result["error"] = result["auth_expired"] = True
                         else:
                             result["severity"] = verdict.get("severity", "major")
                             result["actual"] = verdict.get("actual", "")

@@ -2,19 +2,29 @@
 
 Multi-tenant SaaS wrapper around the QWatch engine. The engine stays a plain CLI; this
 service adds auth, a job queue, per-tenant isolation, secrets custody, and hosted reports.
-It shells out to `qwatch` in a per-tenant working directory — it does not import engine
-internals, so the two can split into separate repos later without code changes.
+It shells out to `qwatch` in a working directory scoped to the repo, not the job (§IMPL-2 2A)
+— it does not import engine internals, so the two can split into separate repos later without
+code changes.
 
 ## Architecture (MVP)
 
 ```
 POST /runs ──auth──▶ SSRF-validate url ──▶ jobs table ──▶ queue ──▶ worker
-                                                                      │ per-tenant workdir
+                                                                      │ per-repo workdir
                                                                       │ qwatch plan && qwatch run
                                                                       ▼
 GET /runs/{id}          ◀── status + metered cost ◀── results.json
 GET /runs/{id}/report   ◀── report.html (auth-gated)
 ```
+
+A repo-linked job's working directory is `storage/<tenant>/<repo_id>/` — shared across every run
+of that repo, so `.qwatch/history.json` accumulates instead of starting blank each time (the
+amnesia `docs/ASSESSMENT.md` §3.2 described). An ad-hoc run with no `repo_id` keeps a private
+per-job directory and stays stateless, correctly: it has no repo to remember. A lock keyed on the
+repo id serializes access to that shared directory, and a retention sweep caps `.qwatch/runs/` at
+the last 20 run directories per repo (never deleting one a `jobs.run_dir` still points at).
+Per-repo auth (`auth_state_enc`, `init_script` on `repos`) lets a hosted run execute
+pre-authenticated cases (§IMPL-2 2B.1) — see [docs/IMPL-2-BLOCKING-DEFECTS.md](../docs/IMPL-2-BLOCKING-DEFECTS.md).
 
 - **`security.py`** — the load-bearing module. SSRF target-URL validation, Fernet
   encryption of tenant secrets at rest, SHA-256 API-key hashing.

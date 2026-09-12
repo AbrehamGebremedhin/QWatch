@@ -92,3 +92,10 @@ def test_json_roundtrip_with_environment(tmp_path, cfg):
     assert data["target"] == cfg["target"]["url"]
     assert data["model"] == cfg["llm"]["model"]
     assert data["browser"] == "chromium 141"  # picked up from the first result that has one
+    assert "auth_expired" not in data  # absent, not false, when the run never tripped it
+
+
+def test_json_flags_auth_expired_at_the_run_level(tmp_path, cfg):
+    report.write_json(RESULTS, tmp_path, cfg, auth_expired=True)
+    data = json.loads((tmp_path / "results.json").read_text(encoding="utf-8"))
+    assert data["auth_expired"] is True

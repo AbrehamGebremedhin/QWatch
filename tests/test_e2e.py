@@ -192,8 +192,89 @@ def test_cost_cap_skips_remaining_cases(tmp_path, monkeypatch, cfg):
     run_dir = tmp_path / "run"
     run_dir.mkdir()
     args = SimpleNamespace(cmd="run", changes=None, area=None, test=None, tag=None)
-    ran, skipped = cli._run_cases(args, cfg, run_dir, known={})
+    ran, skipped, auth_expired = cli._run_cases(args, cfg, run_dir, known={})
     assert len(ran) == 3 and skipped == ["t3", "t4"]  # stopped once $0.60 crossed the $0.50 cap
+    assert auth_expired is False
+
+
+def test_auth_expired_threshold_stops_the_run(tmp_path, monkeypatch, cfg):
+    from types import SimpleNamespace
+    monkeypatch.chdir(tmp_path)
+    cases = [{"id": f"t{i}", "area": "x", "title": "t", "steps": [], "expected": "e", "preauth": True}
+             for i in range(5)]
+    monkeypatch.setattr(cli.planner, "load_plan", lambda: cases)
+    monkeypatch.setattr(cli.runner, "repo_commit", lambda repo: "")
+
+    def fake_run(c, cfg, rd):
+        expired = c["id"] in ("t0", "t1", "t2")
+        return dict(c, verdict="fail", reason="login page shown", duration=1.0, cost=0.01,
+                    tokens={}, attempts=1, steps=[], evidence=[], error=expired, auth_expired=expired)
+
+    monkeypatch.setattr(cli.runner, "run_case_with_retry", fake_run)
+    cfg["run"] = dict(cfg["run"], workers=1, cost_cap=0)
+    run_dir = tmp_path / "run"
+    run_dir.mkdir()
+    args = SimpleNamespace(cmd="run", changes=None, area=None, test=None, tag=None)
+    ran, skipped, auth_expired = cli._run_cases(args, cfg, run_dir, known={})
+    assert auth_expired is True
+    assert len(ran) == 3 and skipped == ["t3", "t4"]  # stopped as soon as the threshold tripped
+
+
+def test_auth_expired_run_exits_3_and_flags_results_json(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    (tmp_path / "qwatch.toml").write_text('[target]\nrepo = "."\nurl = "http://x/"\n')
+    finding = {"id": "t1", "area": "auth", "title": "t", "expected": "e", "verdict": "fail",
+              "reason": "login page shown", "steps": [], "evidence": [], "error": True,
+              "auth_expired": True}
+    monkeypatch.setattr(cli, "_run_cases", lambda args, cfg, run_dir, known: ([finding], ["t2"], True))
+    assert run_cli(monkeypatch, "run") == 3  # a stopped run, not a failed one
+    run_dir = next((tmp_path / ".qwatch" / "runs").iterdir())
+    data = json.loads((run_dir / "results.json").read_text(encoding="utf-8"))
+    assert data["auth_expired"] is True
+
+
+def test_history_only_read_leaves_history_json_byte_identical(tmp_path, monkeypatch, cfg):
+    """§IMPL-2 2C — a PR run reads history (for classification) and must never write it back:
+    committing to a PR branch is noise/a CI-loop risk, and a PR's history should be judged
+    against main, not itself. Pre-seed history.json (as a checkout of main would carry it) and
+    confirm the run leaves it untouched, not just "never created"."""
+    from types import SimpleNamespace
+    monkeypatch.chdir(tmp_path)
+    (tmp_path / ".qwatch").mkdir()
+    seed = '{"t1": [{"run": "main-1", "verdict": "fail", "commit": "c0"}]}'
+    (tmp_path / ".qwatch" / "history.json").write_text(seed, encoding="utf-8")
+    cases = [{"id": "t1", "area": "x", "title": "t", "steps": [], "expected": "e"}]
+    monkeypatch.setattr(cli.planner, "load_plan", lambda: cases)
+    monkeypatch.setattr(cli.runner, "repo_commit", lambda repo: "")
+    monkeypatch.setattr(cli.runner, "run_case_with_retry", lambda c, cfg, rd:
+                        dict(c, verdict="pass", reason="ok", duration=1.0, cost=0.0,
+                             tokens={}, attempts=1, steps=[], evidence=[]))
+    cfg["run"] = dict(cfg["run"], workers=1, cost_cap=0)
+    run_dir = tmp_path / "run"
+    run_dir.mkdir()
+    args = SimpleNamespace(cmd="run", changes=None, area=None, test=None, tag=None,
+                           history_only_read=True)
+    ran, _, _ = cli._run_cases(args, cfg, run_dir, known={})
+    assert ran[0]["status"] == "recovered"  # still classified against the seeded history
+    assert (tmp_path / ".qwatch" / "history.json").read_text(encoding="utf-8") == seed  # untouched
+
+
+def test_init_scaffolds_toml_and_qwatch_dir(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr(sys, "argv", ["qwatch", "init"])
+    cli.main()
+    assert (tmp_path / "qwatch.toml").exists()
+    assert (tmp_path / ".qwatch").is_dir()
+    assert ".qwatch/runs/" in (tmp_path / ".gitignore").read_text(encoding="utf-8")
+
+
+def test_init_does_not_overwrite_an_existing_toml(tmp_path, monkeypatch, capsys):
+    monkeypatch.chdir(tmp_path)
+    (tmp_path / "qwatch.toml").write_text("custom", encoding="utf-8")
+    monkeypatch.setattr(sys, "argv", ["qwatch", "init"])
+    cli.main()
+    assert (tmp_path / "qwatch.toml").read_text(encoding="utf-8") == "custom"
+    assert "already exists" in capsys.readouterr().out
 
 
 def test_run_filter_no_match_exits(tmp_path, monkeypatch):

@@ -26,11 +26,18 @@ def main():
     run.add_argument("--test", help="Only run the test with this id")
     run.add_argument("--tag", help="Only run tests carrying this tag, e.g. smoke")
     run.add_argument("--changes", help="Describe what changed; the plan is updated for the area first")
+    run.add_argument("--history-only-read", action="store_true",
+                     help="Load history.json for classification but never write it back — "
+                          "for PR runs, whose history should be judged against main, not committed")
 
-    sub.add_parser("retest", help="Re-run only the tests that are currently failing")
+    rt = sub.add_parser("retest", help="Re-run only the tests that are currently failing")
+    rt.add_argument("--history-only-read", action="store_true",
+                    help="Load history.json for classification but never write it back")
 
     sub.add_parser("auth", help="Open a browser to log in once (Google/SSO); saves the session "
                                 "for tests to reuse")
+
+    sub.add_parser("init", help="Scaffold a starter qwatch.toml and .qwatch/ in the current repo")
 
     exp = sub.add_parser("explore", help="Scriptless exploratory testing — hunt for anomalies, no plan needed")
     exp.add_argument("--area", help="Concentrate exploration on this area")
@@ -55,6 +62,10 @@ def main():
         mapping = dict(m.split("=", 1) for m in args.map)
         agent.run(args.server.rstrip("/"), args.token, args.path, mapping,
                   once=args.once, poll=args.poll)
+        return
+
+    if args.cmd == "init":
+        _init_repo()
         return
 
     cfg = config.load(args.config)
@@ -86,6 +97,7 @@ def main():
     known = history.known_issues()
 
     skipped = []
+    auth_expired = False
     _hook(cfg, "setup")
     try:
         if args.cmd == "explore":
@@ -93,11 +105,11 @@ def main():
             for r in results:
                 print(f"  {r['verdict'].upper()}{report.tags(r)}: {r['title']} — {r['reason']}")
         else:
-            results, skipped = _run_cases(args, cfg, run_dir, known)
+            results, skipped, auth_expired = _run_cases(args, cfg, run_dir, known)
     finally:
         _hook(cfg, "teardown")  # always tears down test data, even if the run blew up
 
-    report.write_json(results, run_dir, cfg)
+    report.write_json(results, run_dir, cfg, auth_expired=auth_expired)
     report.write_junit(results, run_dir)
     md = report.write_markdown(results, run_dir, cfg, skipped=skipped)
     channels = cfg["report"]["channels"]
@@ -121,7 +133,50 @@ def main():
         notify.file_issues(cfg, new_fails)
     for tid in sorted(set(known) & {r["id"] for r in results if r["verdict"] == "pass"}):
         print(f"NOTE: known issue '{tid}' passed — consider removing it from {history.KNOWN_PATH}")
-    sys.exit(1 if alerts else 0)
+    # a distinct exit code so a cloud worker can report "auth expired" rather than a wall of
+    # blocker-severity defects (§IMPL-2 2B.2) — this is a stopped run, not a failed one
+    sys.exit(3 if auth_expired else (1 if alerts else 0))
+
+
+INIT_TOML = """[target]
+repo = "."                     # this repository
+url = "http://localhost:3000"  # edit: the running site QWatch tests
+
+[llm]
+model = "deepseek-chat"
+base_url = "https://api.deepseek.com"
+api_key_env = "DEEPSEEK_API_KEY"
+
+[report]
+channels = ["markdown", "html"]
+"""
+
+
+def _init_repo():
+    """Scaffold a starter qwatch.toml and .qwatch/, and gitignore the per-run artifacts —
+    testplan.json, appnotes.md, known-issues.json and history.json are meant to be committed;
+    runs/ (screenshots, per-run results) is not (§IMPL-2 2C)."""
+    toml_path = Path("qwatch.toml")
+    if toml_path.exists():
+        print(f"{toml_path} already exists — left untouched.")
+    else:
+        toml_path.write_text(INIT_TOML, encoding="utf-8")
+        print(f"Wrote {toml_path} — edit [target] url before running.")
+
+    Path(".qwatch").mkdir(exist_ok=True)
+
+    gitignore = Path(".gitignore")
+    line = ".qwatch/runs/"
+    existing = gitignore.read_text(encoding="utf-8") if gitignore.exists() else ""
+    if line not in existing.splitlines():
+        with gitignore.open("a", encoding="utf-8") as f:
+            if existing and not existing.endswith("\n"):
+                f.write("\n")
+            f.write(f"{line}\n")
+        print(f"Added {line} to .gitignore")
+
+    print("Created .qwatch/ — commit testplan.json, appnotes.md, known-issues.json and "
+          "history.json as they appear; runs/ stays local.")
 
 
 def _hook(cfg, name):
@@ -171,6 +226,12 @@ def _run_cases(args, cfg, run_dir, known):
     queue = deque(enumerate(cases))
     # the full planned set, watchable from outside the process while the run is still going
     prog = progress.Progress(run_dir, cases)
+    # a saved session that has expired makes every preauth case land on a login page — stop
+    # burning budget on a wall of results that are all the same environment condition, and
+    # surface it as a distinct run-level outcome instead (§IMPL-2 2B.2)
+    AUTH_EXPIRED_THRESHOLD, AUTH_EXPIRED_MIN_SAMPLE = 0.5, 3
+    preauth_attempted = preauth_auth_expired = 0
+    auth_expired_tripped = False
     # feed the pool case by case: once the run's metered cost crosses the cap we stop
     # submitting, let the in-flight ones finish, and skip the rest (tier budget guard)
     with ThreadPoolExecutor(max_workers=workers) as ex:
@@ -186,7 +247,8 @@ def _run_cases(args, cfg, run_dir, known):
         while pending:
             finished, _ = wait(pending, return_when=FIRST_COMPLETED)
             for fut in finished:
-                r = results[pending.pop(fut)] = fut.result()
+                idx = pending.pop(fut)
+                r = results[idx] = fut.result()
                 done += 1
                 spent += r.get("cost", 0)
                 past = past_runs.get(r["id"], [])
@@ -198,6 +260,13 @@ def _run_cases(args, cfg, run_dir, known):
                 prog.resolve(r)
                 tries = f", try {r['attempts']}" if r.get("attempts", 1) > 1 else ""
                 print(f"[{done}/{len(cases)}] {r['id']}: {r['verdict'].upper()}{report.tags(r)} ({r['duration']}s{tries}) — {r['reason']}")
+                if cases[idx].get("preauth", True):
+                    preauth_attempted += 1
+                    if r.get("auth_expired"):
+                        preauth_auth_expired += 1
+                if (preauth_attempted >= AUTH_EXPIRED_MIN_SAMPLE
+                        and preauth_auth_expired / preauth_attempted > AUTH_EXPIRED_THRESHOLD):
+                    auth_expired_tripped = stop = True
                 if cost_cap and spent >= cost_cap:
                     stop = True
             fill()
@@ -205,13 +274,18 @@ def _run_cases(args, cfg, run_dir, known):
     ran = [results[i] for i in sorted(results)]
     skipped = [c["id"] for _, c in queue]
     prog.skip(skipped)
-    if skipped:
+    if auth_expired_tripped:
+        print(f"\n🔒 {preauth_auth_expired}/{preauth_attempted} pre-authenticated cases hit a "
+              f"login page — the saved session looks expired. Stopped early; "
+              f"{len(skipped)} case(s) skipped. Re-run `qwatch auth` and try again.")
+    elif skipped:
         print(f"\n⚠️  Cost cap ${cost_cap} reached (${spent:.4f} spent) — {len(skipped)} case(s) skipped.")
-    history.record(ran, run_dir.name, runner.repo_commit(cfg["target"]["repo"]))
+    if not getattr(args, "history_only_read", False):
+        history.record(ran, run_dir.name, runner.repo_commit(cfg["target"]["repo"]))
     for r in ran:
         if r.get("last_green"):
             runner.add_root_cause(r, cfg)
-    return ran, skipped
+    return ran, skipped, auth_expired_tripped
 
 
 if __name__ == "__main__":

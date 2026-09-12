@@ -53,11 +53,15 @@ def get(tier):
     return TIERS.get(tier, TIERS[DEFAULT_TIER])
 
 
-def engine_config(tier, job, areas="", ref="", channels=None, notify_sections=None):
+def engine_config(tier, job, areas="", ref="", channels=None, notify_sections=None,
+                   has_auth=False, init_script=""):
     """The qwatch.toml a run inherits from its tenant's tier, as a plain dict for the worker
     to serialize. Feature/depth gating all flows through these values — no per-feature branches.
     areas/ref come from the job's repo config (area toggles, pinned commit); channels/
-    notify_sections come from the account's configured notification channels.
+    notify_sections come from the account's configured notification channels. has_auth/init_script
+    come from the repo's own auth configuration (§IMPL-2 2B.1) — has_auth only says whether the
+    worker will place a decrypted session at `.qwatch/auth.json` before the run; the secret itself
+    never goes through this function.
 
     report.channels is markdown+html (which need no secrets) plus whatever channels the account
     actually configured — the tier's `channels` is the ALLOWED set (gating), not an auto-enable."""
@@ -71,7 +75,9 @@ def engine_config(tier, job, areas="", ref="", channels=None, notify_sections=No
     cfg = {
         "target": target,
         "llm": {"max_steps": t["max_steps"]},
-        "browser": {"headless": True, "a11y": True},
+        "browser": {"headless": True, "a11y": True,
+                   "auth_state": ".qwatch/auth.json" if has_auth else "",
+                   "init_script": init_script or ""},
         "run": {"workers": t["workers"], "retries": t["retries"], "cost_cap": t["cost_cap"]},
         "plan": plan,
         "matrix": t["matrix"],

@@ -107,6 +107,14 @@ def test_job_carries_repo_id_and_commit():
     assert job["repo_id"] == rid and job["commit_sha"] == "deadbeef"
 
 
+def test_run_dir_referenced():
+    tid, _ = _tenant()
+    jid = db.create_job(tid, "o/r", "https://x.example.com")
+    assert db.run_dir_referenced("/storage/acme/r/.qwatch/runs/x") is False
+    db.update_job(jid, run_dir="/storage/acme/r/.qwatch/runs/x")
+    assert db.run_dir_referenced("/storage/acme/r/.qwatch/runs/x") is True
+
+
 def test_claim_local_jobs_takes_only_local_queued():
     tid, _ = _tenant()
     local = db.create_repo(tid, "o/local", "http://localhost:3000", execution="local")

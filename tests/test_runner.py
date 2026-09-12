@@ -79,6 +79,16 @@ def test_rate_limited_result_is_environment_not_defect(browserless, monkeypatch,
     assert "severity" not in r and "repro" not in r  # not a rated product defect
 
 
+def test_auth_expired_result_is_environment_like_not_defect(browserless, monkeypatch, cfg, tmp_path):
+    monkeypatch.setattr(runner.llm, "tool_loop", lambda *a, **kw:
+                        '{"verdict":"fail","reason":"login page instead of dashboard",'
+                        '"severity":"blocker","auth_expired":true}')
+    cfg["browser"] = {"headless": True, "auth_state": ".qwatch/auth.json"}
+    r = runner.run_case(dict(CASE), cfg, tmp_path)
+    assert r["auth_expired"] and r["error"]  # not filed, not severity-rated
+    assert "severity" not in r and "repro" not in r and "actual" not in r
+
+
 def test_auth_state_passed_for_preauth_but_not_for_logged_out_cases(monkeypatch, cfg, tmp_path):
     seen = {}
 

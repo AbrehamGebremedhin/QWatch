@@ -1,4 +1,4 @@
-import { Ban, Check, Clock, Minus, TriangleAlert, X } from "lucide-react";
+import { Ban, Check, Clock, KeyRound, Minus, TriangleAlert, X } from "lucide-react";
 import { cn } from "@/lib/utils";
 
 // §2.1 / §9 — status is never carried by color alone: every chip is icon + label. `skip` is the
@@ -24,6 +24,8 @@ const KINDS: Record<string, Kind> = {
   failed: { label: "failed", tone: "text-fail", Icon: X },
   cancelling: { label: "cancelling", tone: "text-skip", Icon: Ban, hollow: true, live: true },
   cancelled: { label: "cancelled", tone: "text-skip", Icon: Ban, hollow: true },
+  // an environment condition, not a failure — the saved session expired mid-run (§IMPL-2 2B.2)
+  auth_expired: { label: "auth expired", tone: "text-flaky", Icon: KeyRound },
 };
 
 function RunningGlyph({ className }: { className?: string }) {

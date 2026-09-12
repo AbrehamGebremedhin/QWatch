@@ -200,6 +200,78 @@ def test_configure_area_toggles_and_branches(client, tenant, monkeypatch):
     assert r.json()["enabled_areas"] == "auth,checkout" and r.json()["qa_on_commit"] == 1
 
 
+# -- §IMPL-2 2B.1: per-repo authentication ------------------------------------
+
+def test_repo_has_auth_defaults_false_and_no_secret_fields_leak(client, tenant, monkeypatch):
+    _resolves_public(monkeypatch)
+    _, _, headers = tenant
+    rid = client.post("/repos", json={"full_name": "o/r", "target_url": "https://x.example.com"},
+                      headers=headers).json()["id"]
+    repo = client.get(f"/repos/{rid}", headers=headers).json()
+    assert repo["has_auth"] is False and repo["auth_state_updated"] is None
+    assert not set(repo) & {"auth_state_enc", "init_script", "hook_setup", "hook_teardown"}
+
+
+def test_put_repo_auth_stores_encrypted_and_reports_has_auth(client, tenant, monkeypatch):
+    _resolves_public(monkeypatch)
+    _, _, headers = tenant
+    rid = client.post("/repos", json={"full_name": "o/r", "target_url": "https://x.example.com"},
+                      headers=headers).json()["id"]
+    state = json.dumps({"cookies": [{"name": "sid", "value": "s3cr3t"}], "origins": []})
+    r = client.put(f"/repos/{rid}/auth", content=state, headers=headers)
+    assert r.status_code == 200 and r.json()["has_auth"] is True
+    assert r.json()["auth_state_updated"] is not None
+    assert not set(r.json()) & {"auth_state_enc"}
+    row = db.get_repo(rid)
+    assert row["auth_state_enc"] and "s3cr3t" not in row["auth_state_enc"]  # encrypted at rest
+    assert security.decrypt(row["auth_state_enc"]) == state
+
+
+def test_put_repo_auth_rejects_non_storage_state_json(client, tenant, monkeypatch):
+    _resolves_public(monkeypatch)
+    _, _, headers = tenant
+    rid = client.post("/repos", json={"full_name": "o/r", "target_url": "https://x.example.com"},
+                      headers=headers).json()["id"]
+    assert client.put(f"/repos/{rid}/auth", content="not json", headers=headers).status_code == 400
+    assert client.put(f"/repos/{rid}/auth", content=json.dumps({"foo": "bar"}),
+                      headers=headers).status_code == 400
+
+
+def test_delete_repo_auth_clears_it(client, tenant, monkeypatch):
+    _resolves_public(monkeypatch)
+    _, _, headers = tenant
+    rid = client.post("/repos", json={"full_name": "o/r", "target_url": "https://x.example.com"},
+                      headers=headers).json()["id"]
+    client.put(f"/repos/{rid}/auth", content=json.dumps({"cookies": []}), headers=headers)
+    r = client.delete(f"/repos/{rid}/auth", headers=headers)
+    assert r.status_code == 200 and r.json()["has_auth"] is False
+    assert db.get_repo(rid)["auth_state_enc"] is None
+
+
+def test_repo_auth_is_tenant_scoped(client, tenant, monkeypatch):
+    _resolves_public(monkeypatch)
+    _, _, headers = tenant
+    rid = client.post("/repos", json={"full_name": "o/r", "target_url": "https://x.example.com"},
+                      headers=headers).json()["id"]
+    other_key = security.new_api_key()
+    db.create_tenant("intruder", security.hash_key(other_key))
+    other_headers = {"Authorization": f"Bearer {other_key}"}
+    assert client.put(f"/repos/{rid}/auth", content=json.dumps({"cookies": []}),
+                      headers=other_headers).status_code == 404
+    assert client.delete(f"/repos/{rid}/auth", headers=other_headers).status_code == 404
+
+
+def test_init_script_is_settable_but_never_returned(client, tenant, monkeypatch):
+    _resolves_public(monkeypatch)
+    _, _, headers = tenant
+    rid = client.post("/repos", json={"full_name": "o/r", "target_url": "https://x.example.com"},
+                      headers=headers).json()["id"]
+    r = client.patch(f"/repos/{rid}", json={"init_script": "localStorage.setItem('t','1')"},
+                     headers=headers)
+    assert r.status_code == 200 and "init_script" not in r.json()
+    assert db.get_repo(rid)["init_script"] == "localStorage.setItem('t','1')"
+
+
 def test_repo_plan_exposes_areas(client, tenant, monkeypatch):
     _resolves_public(monkeypatch)
     _, _, headers = tenant
@@ -384,6 +456,22 @@ def test_agent_result_error_marks_failed(client, tenant):
     r = client.post(f"/agent/jobs/{jid}/result?error=plan%20failed", content=b"", headers=headers)
     assert r.status_code == 200 and db.get_job(jid)["status"] == "failed"
     assert "plan failed" in db.get_job(jid)["error"]
+
+
+def test_agent_result_marks_auth_expired_status(client, tenant):
+    tid, _, headers = tenant
+    rid = db.create_repo(tid, "o/local", "http://localhost:3000", execution="local")
+    jid = db.create_job(tid, "o/local", "http://localhost:3000", repo_id=rid)
+    db.update_job(jid, status="running")
+    zbytes = _zip_with({
+        ".qwatch/runs/20260101-000000/results.json":
+            '{"results":[{"cost":0.01}],"auth_expired":true}',
+    })
+    r = client.post(f"/agent/jobs/{jid}/result", content=zbytes,
+                    headers={**headers, "Content-Type": "application/zip"})
+    assert r.status_code == 200
+    job = db.get_job(jid)
+    assert job["status"] == "auth_expired" and "expired" in job["error"].lower()
 
 
 def test_agent_result_blocks_zip_slip(client, tenant):

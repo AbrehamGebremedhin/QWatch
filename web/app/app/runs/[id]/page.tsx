@@ -104,7 +104,23 @@ export default function RunPage() {
           </p>
         ) : null}
 
-        {run.data?.error ? (
+        {run.data?.error && run.data.status === "auth_expired" ? (
+          <p className="border-b border-hairline bg-flaky/5 px-4 py-2 font-mono text-[12px] text-flaky lg:px-6">
+            {run.data.error}
+            {run.data.repo_id ? (
+              <>
+                {" "}
+                <Link
+                  href={`/app/repos/${run.data.repo_id}`}
+                  className="underline underline-offset-2 hover:text-signal"
+                >
+                  Upload a fresh session
+                </Link>
+                .
+              </>
+            ) : null}
+          </p>
+        ) : run.data?.error ? (
           <p className="border-b border-hairline bg-fail/5 px-4 py-2 font-mono text-[12px] text-fail lg:px-6">
             {run.data.error}
           </p>

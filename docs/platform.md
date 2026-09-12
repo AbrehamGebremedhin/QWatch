@@ -59,7 +59,7 @@ concurrency demands Postgres.
 | Table | Change | Fields (new/changed) |
 |-------|--------|----------------------|
 | `tenants` → `accounts` | rename + extend | `kind: user\|org`, `github_installation_id`, `stripe_customer_id` |
-| `repos` | **new** | `id`, `account_id`, `provider`, `full_name`, `target_url`, `branches` (`["main"]` or `"all"`), `qa_on_commit` bool, `enabled_areas` (json), `execution: hosted\|local`, `runner_id?` |
+| `repos` | **new** | `id`, `account_id`, `provider`, `full_name`, `target_url`, `branches` (`["main"]` or `"all"`), `qa_on_commit` bool, `enabled_areas` (json), `execution: hosted\|local`, `runner_id?`, `auth_state_enc?`, `auth_state_updated?`, `init_script?` (write-only — §IMPL-2 2B.1), `hook_setup?`/`hook_teardown?` (stored, inert on the interim hosted path — their home is the repo's own `qwatch.toml` under CI execution, §IMPL-2 2B.3) |
 | `plans` | **new** | `repo_id`, `plan_json`, `notes_md`, `generated_at`, `commit_sha` |
 | `channels` | **new** | `account_id`, `kind` (telegram/slack/discord), `config_json`, `secret_enc` |
 | `runners` | **new** | `id`, `account_id`, `name`, `token_hash`, `last_seen` |

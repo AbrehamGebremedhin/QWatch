@@ -2,13 +2,14 @@
 
 import { useEffect } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { NOT_MODIFIED, api, del, getWithEtag, patch, post } from "@/lib/api";
+import { NOT_MODIFIED, api, del, getWithEtag, patch, post, putRaw } from "@/lib/api";
 import {
   isTerminal,
   type Account,
   type Channel,
   type LogChunk,
   type Repo,
+  type RepoConfigWrite,
   type RepoPlan,
   type Run,
   type TierInfo,
@@ -110,7 +111,7 @@ export function useConnectRepo() {
 export function useUpdateRepo(id: string) {
   const qc = useQueryClient();
   return useMutation({
-    mutationFn: (body: Partial<Repo>) => patch<Repo>(`/repos/${id}`, body),
+    mutationFn: (body: RepoConfigWrite) => patch<Repo>(`/repos/${id}`, body),
     onMutate: async (body) => {
       await qc.cancelQueries({ queryKey: keys.repo(id) });
       const previous = qc.getQueryData<Repo>(keys.repo(id));
@@ -123,6 +124,30 @@ export function useUpdateRepo(id: string) {
     onSettled: () => {
       qc.invalidateQueries({ queryKey: keys.repo(id) });
       qc.invalidateQueries({ queryKey: keys.repos });
+    },
+  });
+}
+
+/** §IMPL-2 2B.1 — the saved session gets its own endpoint, separate from PATCH, so it can never
+ * round-trip: the response reports has_auth/auth_state_updated only. */
+export function usePutRepoAuth(id: string) {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: (storageStateJson: string) => putRaw<Repo>(`/repos/${id}/auth`, storageStateJson),
+    onSuccess: (repo) => {
+      qc.setQueryData(keys.repo(id), repo);
+      qc.invalidateQueries({ queryKey: keys.repo(id) });
+    },
+  });
+}
+
+export function useDeleteRepoAuth(id: string) {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: () => del<Repo>(`/repos/${id}/auth`),
+    onSuccess: (repo) => {
+      qc.setQueryData(keys.repo(id), repo);
+      qc.invalidateQueries({ queryKey: keys.repo(id) });
     },
   });
 }

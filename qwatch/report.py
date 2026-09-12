@@ -159,11 +159,15 @@ def write_junit(results, run_dir):
     ET.ElementTree(suite).write(run_dir / "junit.xml", encoding="utf-8", xml_declaration=True)
 
 
-def write_json(results, run_dir, cfg=None):
+def write_json(results, run_dir, cfg=None, auth_expired=False):
     env = {"time": datetime.now().isoformat()}
     if cfg:
         env.update(target=cfg["target"]["url"], model=cfg["llm"]["model"],
                    browser=next((r["browser"] for r in results if r.get("browser")), ""))
+    if auth_expired:
+        # a run-level signal, not a per-case one: the cloud worker reads this to set the job's
+        # status to "auth expired" instead of "failed" (§IMPL-2 2B.2)
+        env["auth_expired"] = True
     (run_dir / "results.json").write_text(
         json.dumps({**env, "results": results}, indent=2, default=str),
         encoding="utf-8")
