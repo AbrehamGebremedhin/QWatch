@@ -7,6 +7,13 @@ HISTORY_PATH = Path(".qwatch/history.json")
 KNOWN_PATH = Path(".qwatch/known-issues.json")
 KEEP = 50  # runs remembered per test
 
+# A reserved top-level key, not a test id — history.json is a public artifact format once the
+# engine is published (docs/IMPL-5-SECONDARY-ISSUES.md 5.8), so a future incompatible change to
+# its shape can be migrated instead of guessed at. Every consumer that iterates load()'s keys as
+# test ids must skip this one; `.get(test_id, [])` call sites (the common case) need no change.
+VERSION_KEY = "__version__"
+VERSION = 1
+
 
 def load():
     return json.loads(HISTORY_PATH.read_text(encoding="utf-8")) if HISTORY_PATH.exists() else {}
@@ -20,6 +27,7 @@ def record(results, run_name, commit=""):
         if r.get("error"):
             entry["error"] = True
         h[r["id"]] = (h.get(r["id"], []) + [entry])[-KEEP:]
+    h[VERSION_KEY] = VERSION
     HISTORY_PATH.parent.mkdir(parents=True, exist_ok=True)
     HISTORY_PATH.write_text(json.dumps(h, indent=2), encoding="utf-8")
 
@@ -51,7 +59,8 @@ def last_green(past):
 
 def last_failing():
     """Ids whose most recent run did not pass — what `qwatch retest` re-runs."""
-    return {tid for tid, ent in load().items() if ent and ent[-1]["verdict"] != "pass"}
+    return {tid for tid, ent in load().items()
+            if tid != VERSION_KEY and ent and ent[-1]["verdict"] != "pass"}
 
 
 def known_issues():

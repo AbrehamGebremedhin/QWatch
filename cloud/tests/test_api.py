@@ -282,6 +282,18 @@ def test_repo_plan_exposes_areas(client, tenant, monkeypatch):
     assert body["areas"] == ["auth", "shop"] and len(body["cases"]) == 2
 
 
+def test_repo_plan_accepts_the_versioned_testplan_shape(client, tenant, monkeypatch):
+    """§IMPL-5 5.8 — testplan.json is now {"version", "cases"}; the pre-version bare array
+    (tested above) must keep working too."""
+    _resolves_public(monkeypatch)
+    _, _, headers = tenant
+    rid = client.post("/repos", json={"full_name": "o/r", "target_url": "https://x.example.com"},
+                      headers=headers).json()["id"]
+    db.save_plan(rid, json.dumps({"version": 1, "cases": [{"id": "a", "area": "auth"}]}))
+    body = client.get(f"/repos/{rid}/plan", headers=headers).json()
+    assert body["areas"] == ["auth"] and len(body["cases"]) == 1
+
+
 def test_run_repo_enqueues(client, tenant, monkeypatch):
     _resolves_public(monkeypatch)
     enq = []

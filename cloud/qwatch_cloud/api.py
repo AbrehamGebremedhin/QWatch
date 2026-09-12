@@ -316,7 +316,10 @@ def get_repo_plan(repo_id: str, tenant=Depends(auth)):
     plan = db.get_plan(repo_id)
     if not plan:
         return {"cases": [], "areas": [], "generated": None}
-    cases = json.loads(plan["plan_json"])
+    data = json.loads(plan["plan_json"])
+    # testplan.json is versioned (docs/IMPL-5-SECONDARY-ISSUES.md 5.8): {"version", "cases"} or,
+    # pre-version, a bare array — accept both rather than assuming the newer shape
+    cases = data.get("cases", []) if isinstance(data, dict) else data
     areas = sorted({c.get("area", "") for c in cases} - {""})
     return {"cases": cases, "areas": areas, "generated": plan["generated"]}
 

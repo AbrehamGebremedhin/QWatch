@@ -81,7 +81,8 @@ def test_save_plan_review_does_not_clobber(tmp_path, monkeypatch):
     dest = planner.save_plan([SHOP], review=True)
     assert dest == planner.PROPOSED_PATH
     assert planner.load_plan() == [AUTH1]  # live plan left alone
-    assert json.loads(planner.PROPOSED_PATH.read_text(encoding="utf-8")) == [SHOP]
+    proposed = json.loads(planner.PROPOSED_PATH.read_text(encoding="utf-8"))
+    assert proposed["version"] == planner.PLAN_VERSION and proposed["cases"] == [SHOP]
 
 
 def test_plan_roundtrip_and_missing(tmp_path, monkeypatch):
@@ -89,6 +90,21 @@ def test_plan_roundtrip_and_missing(tmp_path, monkeypatch):
     with pytest.raises(SystemExit):
         planner.load_plan()
     planner.save_plan([AUTH1])
+    assert planner.load_plan() == [AUTH1]
+
+
+def test_save_plan_writes_a_version_field(tmp_path, monkeypatch):
+    """§IMPL-5 5.8 — testplan.json is a public artifact format once the engine is published."""
+    monkeypatch.chdir(tmp_path)
+    planner.save_plan([AUTH1])
+    on_disk = json.loads(planner.PLAN_PATH.read_text(encoding="utf-8"))
+    assert on_disk == {"version": planner.PLAN_VERSION, "cases": [AUTH1]}
+
+
+def test_load_plan_still_reads_the_pre_version_bare_array(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    planner.PLAN_PATH.parent.mkdir(parents=True)
+    planner.PLAN_PATH.write_text(json.dumps([AUTH1]), encoding="utf-8")
     assert planner.load_plan() == [AUTH1]
 
 

@@ -86,7 +86,9 @@ project, not to an autonomous coding pass:
 
 - **Publishing `qwatch` to PyPI.** `action.yml` assumes `pip install qwatch` resolves — it will not
   until that publish happens. Point `qwatch-version` at a pre-release, or vendor the engine, until
-  it does.
+  it does. The prep work for that publish *is* done: [docs/COMPATIBILITY.md](../docs/COMPATIBILITY.md)
+  documents the config/artifact/exit-code surface that becomes a promise to strangers the moment
+  this ships, and `testplan.json`/`history.json` already carry a version field.
 - **Choosing an open-source licence and making the repository public.** `docs/ASSESSMENT.md` §7
   and this stage's rationale (§"Why open source lands here") argue for it, but licence choice and
   visibility are the repository owner's call.

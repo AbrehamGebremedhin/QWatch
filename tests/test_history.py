@@ -52,6 +52,53 @@ def test_last_green_and_last_failing(tmp_path, monkeypatch):
     assert history.last_failing() == {"b"}
 
 
+def test_record_produces_a_minimal_diff_for_an_unrelated_test(tmp_path, monkeypatch):
+    """§IMPL-5 5.5 — history.json is committed and rewritten every run; an unrelated test's
+    entries must not shift or reformat just because another test changed, or every commit gets a
+    noisy diff. Dict insertion order (preserved by json.load/dump) is what keeps this stable —
+    this test locks that behavior in."""
+    monkeypatch.chdir(tmp_path)
+    history.record([{"id": "a", "verdict": "pass", "duration": 1.0, "cost": 0.01},
+                    {"id": "b", "verdict": "pass", "duration": 1.0, "cost": 0.01}], "run1", commit="c1")
+    before = history.HISTORY_PATH.read_text(encoding="utf-8")
+    history.record([{"id": "b", "verdict": "fail", "duration": 1.0, "cost": 0.01}], "run2", commit="c2")
+    after = history.HISTORY_PATH.read_text(encoding="utf-8")
+    # "a"'s block is byte-identical: it appears verbatim, unmoved, in the new file
+    a_block = before.split('"b"')[0]
+    assert a_block in after
+
+
+def test_record_truncation_diff_only_touches_the_boundary_entries(tmp_path, monkeypatch):
+    """A test at the KEEP cap drops its oldest entry and appends a new one — the diff must show
+    exactly that boundary change, not every entry reformatted because the list shifted."""
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr(history, "KEEP", 5)
+    for i in range(5):
+        history.record([{"id": "a", "verdict": "pass", "duration": 1.0, "cost": 0.01}],
+                       f"run{i}", commit=f"c{i}")
+    before = history.HISTORY_PATH.read_text(encoding="utf-8")
+    history.record([{"id": "a", "verdict": "fail", "duration": 1.0, "cost": 0.01}], "run5", commit="c5")
+    after = history.HISTORY_PATH.read_text(encoding="utf-8")
+    import difflib
+    diff = list(difflib.unified_diff(before.splitlines(), after.splitlines(), lineterm=""))
+    removed = [l for l in diff if l.startswith("-") and not l.startswith("---")]
+    added = [l for l in diff if l.startswith("+") and not l.startswith("+++")]
+    assert any("run0" in l for l in removed)   # oldest entry dropped
+    assert any("run5" in l for l in added)     # newest entry appended
+    assert not any("run1" in l or "run2" in l or "run3" in l or "run4" in l
+                  for l in removed + added)    # untouched entries never appear as a change
+
+
+def test_record_writes_a_version_marker_excluded_from_last_failing(tmp_path, monkeypatch):
+    """§IMPL-5 5.8 — history.json is a public artifact format once the engine is published; a
+    version field lets a future incompatible change be migrated instead of guessed at."""
+    monkeypatch.chdir(tmp_path)
+    history.record([{"id": "a", "verdict": "fail", "duration": 1.0, "cost": 0.01}], "run1")
+    data = history.load()
+    assert data[history.VERSION_KEY] == history.VERSION
+    assert history.last_failing() == {"a"}  # the version marker is never mistaken for a test id
+
+
 def test_known_issues_ledger(tmp_path, monkeypatch):
     monkeypatch.chdir(tmp_path)
     assert history.known_issues() == {}

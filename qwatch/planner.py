@@ -13,6 +13,12 @@ from . import llm
 PLAN_PATH = Path(".qwatch/testplan.json")
 PROPOSED_PATH = Path(".qwatch/testplan.proposed.json")
 NOTES_PATH = Path(".qwatch/appnotes.md")  # operational context for the run agent; yours to edit
+
+# testplan.json is a public artifact format once the engine is published
+# (docs/IMPL-5-SECONDARY-ISSUES.md 5.8) — versioned so a future incompatible shape change can be
+# migrated instead of guessed at. A bare JSON array (no "version" key) is the pre-version format
+# and is read as-is; nothing currently on disk needs migrating.
+PLAN_VERSION = 1
 SKIP_DIRS = {".git", "node_modules", ".venv", "venv", "__pycache__", ".next",
              "dist", "build", "target", ".qwatch", "coverage", ".idea", ".vscode"}
 
@@ -170,10 +176,15 @@ def repo_tools(repo, ref=None):
     return gh_tools(*m.groups(), ref=ref) if m else fs_tools(repo)
 
 
+def _plan_cases(data):
+    """Accept both file shapes: {"version": N, "cases": [...]} or a bare pre-version array."""
+    return data.get("cases", []) if isinstance(data, dict) else data
+
+
 def load_plan():
     if not PLAN_PATH.exists():
         raise SystemExit("No test plan found. Run `qwatch plan` first.")
-    return json.loads(PLAN_PATH.read_text(encoding="utf-8"))
+    return _plan_cases(json.loads(PLAN_PATH.read_text(encoding="utf-8")))
 
 
 def save_plan(cases, review=False):
@@ -181,7 +192,8 @@ def save_plan(cases, review=False):
     untouched so a curated plan is never silently clobbered. Returns the path written."""
     dest = PROPOSED_PATH if review else PLAN_PATH
     dest.parent.mkdir(parents=True, exist_ok=True)
-    dest.write_text(json.dumps(cases, indent=2), encoding="utf-8")
+    dest.write_text(json.dumps({"version": PLAN_VERSION, "cases": cases}, indent=2),
+                    encoding="utf-8")
     return dest
 
 

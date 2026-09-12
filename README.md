@@ -90,6 +90,13 @@ run. The report lists which URL paths were exercised.
 uv run pytest        # browser/e2e tests auto-skip if chromium isn't installed
 ```
 
+## Compatibility
+
+`qwatch.toml`'s keys, `.qwatch/`'s file formats, and the CLI's exit codes are a public surface
+once this engine is published (not yet — see `action/README.md`'s "Not done here"). What's
+covered, what's versioned, and what's free to change without notice:
+[docs/COMPATIBILITY.md](docs/COMPATIBILITY.md).
+
 ## CI (GitHub Action)
 
 `action/` runs QWatch in your own CI against a pull request's preview URL, posting a Check Run

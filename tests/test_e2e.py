@@ -118,7 +118,7 @@ def test_plan_command_writes_plan(tmp_path, monkeypatch, capsys):
     monkeypatch.setattr(sys, "argv", ["qwatch", "plan"])
     cli.main()
     plan = json.loads((tmp_path / ".qwatch" / "testplan.json").read_text(encoding="utf-8"))
-    assert plan == CASES
+    assert plan["version"] == planner.PLAN_VERSION and plan["cases"] == CASES
     out = capsys.readouterr().out
     assert "2 test cases" in out and "[smoke] home-loads" in out
 
