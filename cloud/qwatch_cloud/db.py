@@ -29,7 +29,13 @@ create table if not exists plans(
 create table if not exists channels(
   id text primary key, account_id text, kind text,
   config_json text default '{}', secret_enc text, created real);
+create table if not exists tokens(
+  id text primary key, tenant_id text, name text, token_hash text unique,
+  scope text default 'admin', repo_id text, created real, last_used real,
+  revoked integer default 0);
 """
+# tokens.scope: 'admin' (everything) or 'ingest' (post run results/progress only) — §IMPL-4
+# divergence 1. Named tokens, not runners: the consumer is a CI secret, not a laptop agent.
 # branches: 'all' or comma-separated names. enabled_areas: '' (all) or comma-separated.
 # ponytail: comma-split, not JSON — area/branch names have no commas; upgrade if that changes.
 
@@ -338,3 +344,48 @@ def get_channel(cid, account_id=None):
 def delete_channel(cid, account_id):
     with connect() as c:
         c.execute("delete from channels where id=? and account_id=?", (cid, account_id))
+
+
+# -- scoped API tokens (§IMPL-4 divergence 1) ----------------------------------
+
+def create_token(tenant_id, name, token_hash, scope="admin", repo_id=None):
+    tok_id = uuid.uuid4().hex
+    with connect() as c:
+        c.execute("insert into tokens(id,tenant_id,name,token_hash,scope,repo_id,created,revoked) "
+                  "values(?,?,?,?,?,?,?,0)",
+                  (tok_id, tenant_id, name, token_hash, scope, repo_id, time.time()))
+    return tok_id
+
+
+def get_token_by_hash(token_hash):
+    """A revoked token must never resolve — the 401 has to be immediate, not eventual."""
+    with connect() as c:
+        r = c.execute("select * from tokens where token_hash=? and revoked=0",
+                      (token_hash,)).fetchone()
+    return dict(r) if r else None
+
+
+def get_token(tid, tenant_id=None):
+    q, args = "select * from tokens where id=?", [tid]
+    if tenant_id:
+        q += " and tenant_id=?"
+        args.append(tenant_id)
+    with connect() as c:
+        r = c.execute(q, args).fetchone()
+    return dict(r) if r else None
+
+
+def list_tokens(tenant_id):
+    with connect() as c:
+        return [dict(r) for r in
+                c.execute("select * from tokens where tenant_id=? order by created", (tenant_id,))]
+
+
+def revoke_token(tid, tenant_id):
+    with connect() as c:
+        c.execute("update tokens set revoked=1 where id=? and tenant_id=?", (tid, tenant_id))
+
+
+def touch_token(tid):
+    with connect() as c:
+        c.execute("update tokens set last_used=? where id=?", (time.time(), tid))

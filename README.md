@@ -4,9 +4,17 @@ LLM-powered Quality Assurance bot: reads your app's codebase, writes a test plan
 Chromium browser (Playwright) with DeepSeek to execute it against the live site, and
 sends the results wherever you want.
 
-Three pieces, in dependency order: the **engine** is this CLI and works entirely on its own;
-`cloud/` runs it multi-tenant bQehind auth; `web/` is the dashboard on top of that. Plans and
-history live in [ROADMAP.md](ROADMAP.md).
+**The primary path is CI-first**, not hosted: the **engine** is this CLI, runs entirely on its
+own, and its memory — the plan, run history, the known-issues ledger — lives and is committed in
+*your* repository (`.qwatch/`), never uploaded anywhere. [`action/`](action/README.md) runs it in
+your own CI against a pull request's preview URL. `cloud/` is a control plane moving toward being
+a **lens** over those repo-owned artifacts rather than their custodian; it still also offers an
+interim hosted/local dispatch path (`worker.py`) that predates that shift and is scheduled to
+retire once the lens (ingestion of CI-produced results) ships. `web/` is the dashboard on top of
+`cloud/`. The rationale for this shape is [docs/ASSESSMENT.md](docs/ASSESSMENT.md) §7; the current
+staged build order and its market gates are the live plan,
+[docs/IMPL-3-PHASED-PLAN.md](docs/IMPL-3-PHASED-PLAN.md). Feature history lives in
+[ROADMAP.md](ROADMAP.md).
 
 ## Setup
 
@@ -91,9 +99,13 @@ stays committed in your repository, never uploaded to a control plane. See
 
 ## Cloud
 
-`cloud/` is a multi-tenant SaaS wrapper (FastAPI) that runs this CLI per tenant behind auth,
-a job queue, encrypted secrets, and SSRF-guarded targets — see [cloud/README.md](cloud/README.md).
-The engine stays a plain CLI; the service shells out to it.
+`cloud/` is a multi-tenant control plane (FastAPI) sitting behind auth, secrets custody, and
+SSRF-guarded targets — see [cloud/README.md](cloud/README.md). It is **not** where runs are
+meant to execute long-term: that's the CI Action above. Today it still also offers an interim
+hosted/local dispatch path (connect a repo, the platform runs the CLI for you against a URL it
+can reach, or a local runner agent does), kept only until the lens — ingesting the Action's own
+results instead of dispatching runs itself — ships. The engine stays a plain CLI either way; the
+service shells out to it, never imports its internals.
 
 ## Dashboard
 
@@ -102,11 +114,11 @@ Tailwind + shadcn/ui. See [web/README.md](web/README.md) to run it, and
 [docs/frontend-plan.md](docs/frontend-plan.md) for the design direction and the build record
 (what each phase decided, and what only showed up once it was on screen).
 
-Connect GitHub, pick a repo, choose **hosted** (we drive a URL we can reach) or **local**, read
-the generated plan and toggle which areas run, arm **QA on commit** for the branches you choose —
-then watch a run resolve case by case, each verdict docking its evidence: reason, severity,
-console and network, portable repro steps. Plus notification channels, plan limits and billing,
-and runner tokens.
+Connect GitHub, pick a repo, and — on the interim hosted/local path above — choose **hosted** (we
+drive a URL we can reach) or **local**, read the generated plan and toggle which areas run, arm
+**QA on commit** for the branches you choose, then watch a run resolve case by case, each verdict
+docking its evidence: reason, severity, console and network, portable repro steps. Plus
+notification channels, plan limits and billing, and runner tokens.
 
 ```sh
 # a repo whose app only exists on localhost: run it on your own machine

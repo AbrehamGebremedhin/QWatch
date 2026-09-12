@@ -1,5 +1,11 @@
 # QWatch Cloud
 
+> **The primary execution path is [`action/`](../action/README.md) (CI-first), not this
+> service.** Everything below is the interim hosted/local dispatch model: real, tested, and kept
+> running (it's what connected repos use today), but scheduled to retire once the lens — ingesting
+> the Action's own results instead of dispatching runs itself — ships
+> (`docs/IMPL-3-PHASED-PLAN.md` stage 3). See `docs/ASSESSMENT.md` §7 for why.
+
 Multi-tenant SaaS wrapper around the QWatch engine. The engine stays a plain CLI; this
 service adds auth, a job queue, per-tenant isolation, secrets custody, and hosted reports.
 It shells out to `qwatch` in a working directory scoped to the repo, not the job (§IMPL-2 2A)
@@ -142,7 +148,7 @@ customer's site, so it's a safety limit, not a premium dial.
 
 ## Deferred / held (see `docs/ASSESSMENT.md` §7–8 and `docs/IMPL-1-CUTS-AND-HOLDS.md`)
 
-The primary path is moving to CI-first execution: the engine runs on the customer's own
+The primary path is CI-first execution (`action/`): the engine runs on the customer's own
 infrastructure, against the customer's target, with the customer's credentials (repo-owned
 `.qwatch/`, GitHub Action, PR check). Under that architecture the items below are not
 "later" — they are **not applicable** to the primary path, and only revive if the stage-6

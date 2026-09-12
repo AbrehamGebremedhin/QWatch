@@ -394,6 +394,77 @@ def test_github_callback_rejects_bad_state(client):
     assert r.status_code == 400
 
 
+# -- §IMPL-4 divergence 1: scoped API tokens -----------------------------------
+
+def test_create_token_returns_plaintext_once_and_never_again(client, tenant):
+    _, _, headers = tenant
+    r = client.post("/tokens", json={"name": "ci"}, headers=headers)
+    assert r.status_code == 200 and r.json()["token"].startswith("qw_")
+    listed = client.get("/tokens", headers=headers).json()["tokens"]
+    assert listed[0]["name"] == "ci" and "token" not in listed[0] and "token_hash" not in listed[0]
+
+
+def test_minting_a_second_token_does_not_invalidate_the_first(client, tenant):
+    _, _, headers = tenant
+    t1 = client.post("/tokens", json={"name": "one"}, headers=headers).json()["token"]
+    client.post("/tokens", json={"name": "two"}, headers=headers).json()["token"]
+    h1 = {"Authorization": f"Bearer {t1}"}
+    assert client.get("/repos", headers=h1).status_code == 200  # t1 still works
+
+
+def test_revoked_token_401s_immediately(client, tenant):
+    tid, _, headers = tenant
+    created = client.post("/tokens", json={"name": "throwaway"}, headers=headers).json()
+    key, token_id = created["token"], created["id"]
+    h = {"Authorization": f"Bearer {key}"}
+    assert client.get("/repos", headers=h).status_code == 200
+    assert client.delete(f"/tokens/{token_id}", headers=headers).status_code == 200
+    assert client.get("/repos", headers=h).status_code == 401
+
+
+def test_ingest_scoped_token_cannot_touch_admin_endpoints(client, tenant, monkeypatch):
+    tid, _, headers = tenant
+    key = client.post("/tokens", json={"name": "action", "scope": "ingest"},
+                      headers=headers).json()["token"]
+    ih = {"Authorization": f"Bearer {key}"}
+    assert client.get("/repos", headers=ih).status_code == 403
+    assert client.patch("/repos/x", json={"branches": "main"}, headers=ih).status_code == 403
+    assert client.delete("/channels/x", headers=ih).status_code == 403
+    assert client.post("/billing/checkout", json={"tier": "pro"}, headers=ih).status_code == 403
+
+
+def test_ingest_scoped_token_can_post_run_results(client, tenant):
+    tid, _, headers = tenant
+    rid = db.create_repo(tid, "o/local", "http://localhost:3000", execution="local")
+    jid = db.create_job(tid, "o/local", "http://localhost:3000", repo_id=rid)
+    db.update_job(jid, status="running")
+    key = client.post("/tokens", json={"name": "action", "scope": "ingest"},
+                      headers=headers).json()["token"]
+    ih = {"Authorization": f"Bearer {key}", "Content-Type": "application/zip"}
+    r = client.post(f"/agent/jobs/{jid}/result", content=_zip_with({}), headers=ih)
+    assert r.status_code == 200
+
+
+def test_unknown_token_scope_rejected(client, tenant):
+    _, _, headers = tenant
+    assert client.post("/tokens", json={"name": "x", "scope": "root"},
+                       headers=headers).status_code == 400
+
+
+def test_token_scoped_to_a_repo_must_belong_to_the_tenant(client, tenant, monkeypatch):
+    _, _, headers = tenant
+    other_key = security.new_api_key()
+    other_tid = db.create_tenant("other", security.hash_key(other_key))
+    other_rid = db.create_repo(other_tid, "o/theirs", "https://x.example.com")
+    r = client.post("/tokens", json={"name": "scoped", "repo_id": other_rid}, headers=headers)
+    assert r.status_code == 404
+
+
+def test_legacy_account_key_still_authenticates_during_the_deprecation_window(client, tenant):
+    _, key, headers = tenant  # the `tenant` fixture mints a legacy tenants.api_key_hash key
+    assert client.get("/repos", headers=headers).status_code == 200
+
+
 # -- 6.F: local runner agent --------------------------------------------------
 
 def _zip_with(files):

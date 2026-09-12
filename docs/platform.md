@@ -1,53 +1,49 @@
-# QWatch Platform (Phase 6)
+# QWatch Platform (Phase 6 — superseded as the live plan; kept for the data model detail)
+
+> **This document predates the CI-first pivot.** The self-serve product it describes — hosted
+> cloud execution as the default, a local runner agent as the special case — is **not** the plan
+> being built. The live plan is [`docs/IMPL-3-PHASED-PLAN.md`](IMPL-3-PHASED-PLAN.md); the
+> architectural rationale is [`docs/ASSESSMENT.md`](ASSESSMENT.md) §7. What survives from this
+> document: the data model detail for `repos`/`plans`/`channels`/`tokens`, and the hosted/local
+> dispatch design, now relabelled as **stage 6 — pulled by demand, not on this document's original
+> schedule** (see the appendix at the bottom). Everything above that in priority — GitHub App
+> login, the dashboard, channels, billing — already shipped and stays; only the *execution* model
+> changed.
 
 The self-serve product on top of the `cloud/` control plane: people and organizations connect
-their VCS, pick a repo (or a local dev server), see the generated plan, choose which areas to
-test, turn on QA-per-commit for the branches they want, wire up their own chat/email channels,
-and manage the subscription — from a UI.
+their VCS, see runs and history for their repositories, wire up their own chat channels, and
+manage the subscription — from a UI. Where a run actually *executes* is the CI-first path below,
+not the hosted/local dispatch this document originally specified.
 
-**This is not a rewrite.** It finishes the deferred Phase 5 items (5.5 trigger surface, 5.7
-billing, 5.8 GitHub App) and adds a frontend and a self-serve identity model. The engine
-(`qwatch/`) stays a plain CLI; the platform wraps it. Everything here extends
-[`cloud/`](../cloud/).
-
-See [ROADMAP.md](../ROADMAP.md) Phase 6 for the item list and effort tags. This doc is the
-design detail: architecture, data model, API surface, and the two execution modes.
+See [ROADMAP.md](../ROADMAP.md) Phase 6 for the item list and effort tags (marked superseded,
+pointing here and at `IMPL-3-PHASED-PLAN.md`). This doc is the design detail: data model, API
+surface, and — in the appendix — the interim execution modes.
 
 ---
 
-## Architecture
+## Architecture: CI-first (the primary path)
 
 ```
-┌─────────── Web UI (dashboard) ───────────┐
-│ connect GitHub · repos · plan/areas ·     │
-│ branches · channels · billing · runs+logs │
-└───────────────────┬───────────────────────┘
-                    │ REST / SSE
-┌───────────────────▼─── Control plane (cloud/) ───────────────────┐
-│ accounts(user|org) · repos+config · plans · jobs · channels       │
-│ GitHub App: OAuth login · push webhook → enqueue · repo list      │
-│ Stripe: checkout + webhook → tier                                 │
-└───────┬───────────────────────────────────────┬──────────────────┘
-        │ hosted execution                       │ local execution
-┌───────▼──────────┐                    ┌────────▼─────────────────┐
-│ cloud worker     │                    │ `qwatch agent` on the     │
-│ (public URL +    │                    │ user's machine: runs the  │
-│ GitHub repo)     │                    │ SAME engine vs localhost, │
-│ = today's worker │                    │ POSTs results back        │
-└──────────────────┘                    └──────────────────────────┘
+┌──────────────── Customer's own CI (GitHub Actions) ────────────────┐
+│ action/ → installs qwatch → resolves preview URL → qwatch plan/run  │
+│ reads + writes .qwatch/ IN THE CUSTOMER'S OWN REPOSITORY            │
+│   testplan.json · appnotes.md · known-issues.json · history.json   │
+│ posts a Check Run + one PR comment directly, using the workflow's   │
+│ own GITHUB_TOKEN — no control-plane round trip required for this   │
+└──────────────────────────────┬───────────────────────────────────────┘
+                               │ (stage 3, not yet built) upload results
+┌──────────────────────────────▼─── Control plane (cloud/) — "the lens" ───┐
+│ ingests results for history/trends/flake classification/sign-off;        │
+│ does not own .qwatch/, does not dispatch the run, cannot read the        │
+│ session/token that authenticated it (never left the customer's CI)      │
+└────────────────────────────────────────────────────────────────────────┘
 ```
 
-Both execution modes write the same `jobs` rows and feed the same dashboard. The engine binary
-is identical in both — the only difference is *who executes and where the target lives*.
-
-### Why a local agent, not a tunnel
-
-A cloud worker cannot reach `http://localhost:3000` on a user's machine, and the SSRF guard
-([`security.validate_target_url`](../cloud/qwatch_cloud/security.py)) exists precisely to block
-that. Since the engine is already a local CLI, the local runner is a thin loop around it — no
-new engine, no fragile tunnel, and localhost/local repo paths never leave the user's box (the
-cloud only stores results). This is also the natural fit for commit-triggered QA against a
-local dev server.
+The engine never changed shape for this — `.qwatch/history.json` always resolved relative to the
+working directory; under CI, that directory is the checked-out repository. The defect that made
+hosted runs amnesiac and unable to authenticate (`docs/ASSESSMENT.md` §3) was in the *control
+plane's* treatment of `.qwatch/` as disposable scratch space, not in the engine
+(`docs/IMPL-2-BLOCKING-DEFECTS.md` fixed that; `action/` is what exercises the fix in production).
 
 ---
 
@@ -62,7 +58,8 @@ concurrency demands Postgres.
 | `repos` | **new** | `id`, `account_id`, `provider`, `full_name`, `target_url`, `branches` (`["main"]` or `"all"`), `qa_on_commit` bool, `enabled_areas` (json), `execution: hosted\|local`, `runner_id?`, `auth_state_enc?`, `auth_state_updated?`, `init_script?` (write-only — §IMPL-2 2B.1), `hook_setup?`/`hook_teardown?` (stored, inert on the interim hosted path — their home is the repo's own `qwatch.toml` under CI execution, §IMPL-2 2B.3) |
 | `plans` | **new** | `repo_id`, `plan_json`, `notes_md`, `generated_at`, `commit_sha` |
 | `channels` | **new** | `account_id`, `kind` (telegram/slack/discord), `config_json`, `secret_enc` |
-| `runners` | **new** | `id`, `account_id`, `name`, `token_hash`, `last_seen` |
+| `runners` | planned, **not built as such** | superseded by `tokens` (below) — the consumer this needed reshaping for turned out to be a CI secret, not a laptop agent (`docs/IMPL-4-DIVERGENCES.md` divergence 1) |
+| `tokens` | **new** (`docs/IMPL-4-DIVERGENCES.md` divergence 1) | `id`, `tenant_id`, `name`, `token_hash`, `scope: admin\|ingest`, `repo_id?`, `created`, `last_used`, `revoked` — minting one never invalidates another; the legacy account-wide `tenants.api_key_hash` (`POST /agent/tokens`) still resolves during a deprecation window |
 | `jobs` | extend | + `repo_id`, `commit_sha`, `log` (captured engine stdout) |
 
 `secret_enc` reuses the existing Fernet helpers in
@@ -85,7 +82,9 @@ On top of today's `POST /runs`, `GET /runs/{id}`, `GET /runs/{id}/report`
 | `GET /runs` | list this account's runs (dashboard) |
 | `GET /runs/{id}/log` | captured engine stdout (poll; SSE later) |
 | `GET/POST/DELETE /channels` | manage per-account notification channels |
-| `GET /agent/jobs` (long-poll) · `POST /agent/jobs/{id}/result` | local runner dispatch + upload |
+| `POST/GET/DELETE /tokens` | scoped, named API tokens (`admin`\|`ingest`) — `docs/IMPL-4-DIVERGENCES.md` divergence 1 |
+| `PUT/DELETE /repos/{id}/auth` | per-repo Playwright session for hosted auth — write-only, `docs/IMPL-2-BLOCKING-DEFECTS.md` 2B.1 |
+| `GET /agent/jobs` (long-poll) · `POST /agent/jobs/{id}/result` | local runner dispatch + upload — interim, see 6.F |
 | `POST /billing/checkout` · `POST /webhooks/stripe` | subscription → `accounts.tier` |
 
 All account-scoped, same as the existing tenant-scoped reads.
@@ -141,9 +140,14 @@ test the exact pushed commit.
 
 ---
 
-## Local runner agent (6.F)
+## Local runner agent (6.F) — interim; stage 6 territory now
 
-The engine already runs locally; the agent is a thin control loop.
+**Superseded as the primary path for localhost targets** by CI-first: a GitHub Actions runner
+*is* a machine that can reach a `localhost` dev server started earlier in the same job, so the
+Action covers the case this was built for without a device-code login or a long-poll loop. Kept
+running (Document 1, hold B.2) because removing it before the lens (stage 3) exists would leave
+connected local repos with no execution path at all — not because it's the intended long-term
+shape. The engine already runs locally; the agent is a thin control loop.
 
 ```
 $ qwatch agent --login      # device-code OAuth → stores a runner token (hashed server-side)

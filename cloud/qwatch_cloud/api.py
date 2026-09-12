@@ -71,15 +71,45 @@ def safe_next(path):
     return p
 
 
-def auth(authorization: str = Header(None), qw_session: str = Cookie(None)):
-    """Accept a dashboard session cookie or a bearer API key; resolve to the account."""
-    tid = None
+def _resolve_auth(authorization, qw_session):
+    """Dashboard session cookie or bearer token -> (tenant, scope). A scoped `tokens` row is
+    checked first; an unmatched bearer falls back to the legacy account-wide `tenants.api_key_hash`
+    during the deprecation window (§IMPL-4 divergence 1) — that path always carries 'admin', since
+    it predates scoping and has always meant full access. A session cookie is always 'admin': the
+    dashboard is the account owner acting directly, not a delegated token."""
+    tid, scope, token_row = None, "admin", None
     if authorization and authorization.startswith("Bearer "):
-        t = db.tenant_by_key_hash(security.hash_key(authorization[7:]))
-        tid = t["id"] if t else None
+        key_hash = security.hash_key(authorization[7:])
+        token_row = db.get_token_by_hash(key_hash)
+        if token_row:
+            tid, scope = token_row["tenant_id"], token_row["scope"]
+        else:
+            t = db.tenant_by_key_hash(key_hash)  # legacy account-wide key, deprecation window
+            tid = t["id"] if t else None
     elif qw_session:
         tid = security.read_session(qw_session, max_age=SESSION_TTL)
     tenant = db.get_tenant(tid) if tid else None
+    if tenant and token_row:
+        db.touch_token(token_row["id"])
+    return tenant, scope
+
+
+def auth(authorization: str = Header(None), qw_session: str = Cookie(None)):
+    """Resolve to the account, requiring 'admin' scope — the default for everything except the
+    handful of ingest endpoints a CI token needs. Those use `ingest_auth` instead."""
+    tenant, scope = _resolve_auth(authorization, qw_session)
+    if not tenant:
+        raise HTTPException(401, "not authenticated")
+    if scope != "admin":
+        raise HTTPException(403, "this token's scope does not allow this operation")
+    return tenant
+
+
+def ingest_auth(authorization: str = Header(None), qw_session: str = Cookie(None)):
+    """Same resolution as `auth`, but also accepts 'ingest' scope: a CI token should be able to
+    post run results and nothing else — it will sit in dozens of repository secret stores, so it
+    is the credential that matters most to keep narrow (§IMPL-4 divergence 1)."""
+    tenant, _scope = _resolve_auth(authorization, qw_session)
     if not tenant:
         raise HTTPException(401, "not authenticated")
     return tenant
@@ -361,7 +391,48 @@ async def github_webhook(request: Request, x_github_event: str = Header(None),
     return {"ok": True, "queued": queued}
 
 
+# -- scoped API tokens (§IMPL-4 divergence 1) ----------------------------------
+# Named tokens, not runners: the consumer this was reshaped for is a CI secret (the Action, once
+# stage 3 wires up ingestion), not a laptop agent. Minting one never invalidates another, unlike
+# the legacy account-wide key below — this is the credential that matters most to keep narrow,
+# since it will sit in dozens of repository secret stores.
+
+class TokenCreate(BaseModel):
+    name: str
+    scope: str = "admin"          # "admin" (everything) | "ingest" (post run results/progress only)
+    repo_id: str | None = None    # optional: scope the token to one repo (not yet enforced beyond storage)
+
+
+PUBLIC_TOKEN_FIELDS = ("id", "name", "scope", "repo_id", "created", "last_used", "revoked")
+
+
+@app.post("/tokens")
+def create_token(req: TokenCreate, tenant=Depends(auth)):
+    if req.scope not in ("admin", "ingest"):
+        raise HTTPException(400, "scope must be 'admin' or 'ingest'")
+    if req.repo_id and not db.get_repo(req.repo_id, tenant_id=tenant["id"]):
+        raise HTTPException(404, "repo not found")
+    key = security.new_api_key()
+    tid = db.create_token(tenant["id"], req.name, security.hash_key(key), req.scope, req.repo_id)
+    return {"id": tid, "token": key, "scope": req.scope}  # the plaintext is shown exactly once
+
+
+@app.get("/tokens")
+def list_tokens(tenant=Depends(auth)):
+    return {"tokens": [{k: t[k] for k in PUBLIC_TOKEN_FIELDS} for t in db.list_tokens(tenant["id"])]}
+
+
+@app.delete("/tokens/{tid}")
+def delete_token(tid: str, tenant=Depends(auth)):
+    if not db.get_token(tid, tenant["id"]):
+        raise HTTPException(404, "token not found")
+    db.revoke_token(tid, tenant["id"])
+    return {"ok": True}
+
+
 # -- local runner agent (execution: local) ------------------------------------
+# ponytail: still the legacy account-wide key, not the scoped tokens above — retire this once the
+# Action (not the local runner) is the primary consumer and the deprecation window has run out.
 
 @app.post("/agent/tokens")
 def mint_agent_token(tenant=Depends(auth)):
@@ -415,7 +486,7 @@ RUN_DIR_RE = re.compile(r"^[0-9A-Za-z._-]{1,64}$")
 
 
 @app.post("/agent/jobs/{jid}/progress")
-def agent_progress(jid: str, req: AgentProgress, tenant=Depends(auth)):
+def agent_progress(jid: str, req: AgentProgress, tenant=Depends(ingest_auth)):
     """A runner reporting mid-run (§12: incremental upload). The engine already writes both of
     these on the agent's machine, so a local run streams into the same `cases[]` and log a hosted
     one does — and §5.6 needs no separate blank state.
@@ -451,7 +522,7 @@ def agent_progress(jid: str, req: AgentProgress, tenant=Depends(auth)):
 
 
 @app.post("/agent/jobs/{jid}/result")
-async def agent_result(jid: str, request: Request, error: str = "", tenant=Depends(auth)):
+async def agent_result(jid: str, request: Request, error: str = "", tenant=Depends(ingest_auth)):
     """A runner reports a finished local job: raw zip of its .qwatch dir as the body (engine
     stdout rides inside as .qwatch/agent.log), or ?error=... on failure."""
     job = db.get_job(jid, tenant["id"])  # tenant-scoped

@@ -1,5 +1,11 @@
 # QWatch Roadmap
 
+**This is the feature history, not the live build plan.** Phases 0–5 shipped as written and stay
+accurate below. Phase 6 shipped too, but its architecture (hosted execution as the default) was
+superseded by a CI-first pivot — the live plan, with staged scope and market gates, is
+[docs/IMPL-3-PHASED-PLAN.md](docs/IMPL-3-PHASED-PLAN.md); the rationale is
+[docs/ASSESSMENT.md](docs/ASSESSMENT.md).
+
 Positioning: **an AI QA analyst, not a test runner.** A real analyst doesn't just execute
 steps and say pass/fail — they gather evidence, write reproducible bug reports, triage
 severity, know the app's history, tell a flake from a regression, and sign off on releases.
@@ -91,14 +97,21 @@ and network-isolation parts deferred with rationale in `cloud/README.md`.
 | 5.7 | **Billing** — Stripe metered billing on `jobs.cost` | M | **held to stage 5** (commercial — org accounts, Stripe, metered usage, published pricing). Cost is already captured per run; `max` has `cost_cap: 0.0` on flat billing, which is unbounded exposure until this lands, but there is nobody to bill yet. |
 | 5.8 | **GitHub App onboarding** ⚠️ deferred — repo access + ownership proof + issue identity in one install | M | |
 
-## Phase 6 — Platform (Render-style UI over the engine)
+## Phase 6 — Platform (Render-style UI over the engine) — superseded as the live plan
+
+**This phase shipped as written (6.A–6.G below, all built), but it is no longer the plan being
+extended.** The architecture it assumed — hosted cloud execution as the default, local runner
+agent as the special case — is not what's being built forward from here. The live plan is
+[docs/IMPL-3-PHASED-PLAN.md](docs/IMPL-3-PHASED-PLAN.md) (CI-first: the engine runs in the
+customer's own CI, `.qwatch/` is committed in their repository, `cloud/` becomes a lens over
+results it doesn't own). Design detail for what's below: [docs/platform.md](docs/platform.md),
+now headed with the same pointer.
 
 The self-serve product: people and orgs connect their VCS, pick a repo (or a local dev
 server), see the plan, choose which areas to test, turn on QA-per-commit for the branches
 they want, wire up their own chat channels, and manage the subscription — all from a
 UI. This is **5.5 + 5.7 + 5.8 finished, plus a frontend and a self-serve identity model**;
 it extends the `cloud/` control plane, it does not replace the engine. Build spine: A→B→C→F.
-Design detail (data model, API surface, agent protocol): [docs/platform.md](docs/platform.md).
 
 Decided: local projects execute via a **local runner agent** (F), not a cloud tunnel — a
 cloud worker cannot reach a user's `localhost`, and the engine is already a local CLI, so the

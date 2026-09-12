@@ -107,6 +107,20 @@ def test_job_carries_repo_id_and_commit():
     assert job["repo_id"] == rid and job["commit_sha"] == "deadbeef"
 
 
+def test_token_lifecycle():
+    tid, _ = _tenant()
+    tok = db.create_token(tid, "ci", "hash1", scope="ingest")
+    row = db.get_token_by_hash("hash1")
+    assert row["tenant_id"] == tid and row["scope"] == "ingest" and row["last_used"] is None
+
+    db.touch_token(tok)
+    assert db.get_token_by_hash("hash1")["last_used"] is not None
+
+    db.revoke_token(tok, tid)
+    assert db.get_token_by_hash("hash1") is None  # revoked tokens never resolve
+    assert db.get_token(tok, tid)["revoked"] == 1
+
+
 def test_run_dir_referenced():
     tid, _ = _tenant()
     jid = db.create_job(tid, "o/r", "https://x.example.com")
