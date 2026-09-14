@@ -155,7 +155,15 @@ def main(argv=None):
 
     pr = event.get("pull_request") or {}
     pr_number = str(pr.get("number") or "")
-    branch = (event.get("repository") or {}).get("default_branch") or _env("GITHUB_REF_NAME")
+    ref_name = _env("GITHUB_REF_NAME")
+    # `branch` is the default branch — the base for the plan-review PR and the only ref history is
+    # ever pushed to. Deriving it from the event payload alone is not enough to decide whether THIS
+    # run may write history back: `default_branch` is present on every push payload, so a run on a
+    # feature branch (or a workflow_dispatch, or a schedule) would have pushed its own HEAD to the
+    # default branch and fast-forwarded it. Only a run standing on that branch writes (§IMPL-2 2C);
+    # an unknown ref falls to the read-only side, which costs a history entry rather than a branch.
+    branch = (event.get("repository") or {}).get("default_branch") or ref_name
+    on_default_branch = bool(ref_name) and ref_name == branch and not is_pr
 
     deployment_url_fn = None
     if _env("INPUT_WAIT_FOR_DEPLOYMENT") == "true" and token and repo:
@@ -195,7 +203,7 @@ def main(argv=None):
                 summary=summary)
         return rc
 
-    run_args = ["run", "--history-only-read"] if is_pr else ["run"]
+    run_args = ["run"] if on_default_branch else ["run", "--history-only-read"]
     rc = _run_qwatch(*run_args, config_path=cfg_path).returncode
 
     runs = sorted(Path(".qwatch/runs").glob("*/results.json"))
@@ -209,7 +217,7 @@ def main(argv=None):
                                     summary=summary)
     if token and repo and pr_number:
         github_api.upsert_pr_comment(repo, pr_number, token, summary)
-    if not is_pr and branch:
+    if on_default_branch:
         commit_history(branch)
 
     upload_to_lens(repo, sha if not is_pr else pr.get("head", {}).get("sha") or sha)

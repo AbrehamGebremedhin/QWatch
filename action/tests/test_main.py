@@ -356,3 +356,43 @@ def test_no_target_url_fails_clearly(tmp_path, monkeypatch):
                                           encoding="utf-8")
     monkeypatch.setenv("GITHUB_EVENT_NAME", "push")
     assert main_mod.main() == 1
+
+
+def test_feature_branch_run_never_writes_or_pushes_history(tmp_path, monkeypatch):
+    """A push to a non-default branch is not a default-branch run: `default_branch` rides on every
+    push payload, so trusting it alone meant running in history-write mode and then pushing HEAD
+    to the default branch — fast-forwarding it to the feature branch's commits (§IMPL-2 2C)."""
+    monkeypatch.chdir(tmp_path)
+    (tmp_path / ".qwatch").mkdir()
+    (tmp_path / ".qwatch" / "testplan.json").write_text("[]", encoding="utf-8")
+    (tmp_path / "qwatch.toml").write_text('[target]\nrepo = "."\nurl = "http://x/"\n',
+                                          encoding="utf-8")
+    event = tmp_path / "event.json"
+    event.write_text(json.dumps({"repository": {"default_branch": "main"}}), encoding="utf-8")
+    monkeypatch.setenv("GITHUB_EVENT_NAME", "push")
+    monkeypatch.setenv("GITHUB_EVENT_PATH", str(event))
+    monkeypatch.setenv("GITHUB_REPOSITORY", "o/r")
+    monkeypatch.setenv("GITHUB_SHA", "abc123")
+    monkeypatch.setenv("GITHUB_REF_NAME", "feature/x")
+    monkeypatch.setenv("INPUT_TARGET_URL", "https://staging.example.com")
+    monkeypatch.setenv("INPUT_GITHUB_TOKEN", "tok")
+
+    seen_args = []
+
+    def fake_run(*args, config_path):
+        seen_args.extend(args)
+        rd = tmp_path / ".qwatch" / "runs" / "20260101-000000"
+        rd.mkdir(parents=True)
+        (rd / "results.json").write_text(json.dumps({"results": [{"id": "a", "verdict": "pass"}]}),
+                                         encoding="utf-8")
+        return NS(returncode=0)
+
+    monkeypatch.setattr(main_mod, "_run_qwatch", fake_run)
+    monkeypatch.setattr(main_mod.github_api, "upsert_check_run", lambda *a, **kw: None)
+    monkeypatch.setattr(main_mod.github_api, "upsert_pr_comment", lambda *a, **kw: None)
+    history_commits = []
+    monkeypatch.setattr(main_mod, "commit_history", lambda branch: history_commits.append(branch))
+
+    assert main_mod.main() == 0
+    assert "--history-only-read" in seen_args  # read, classify, never record
+    assert history_commits == []               # and never pushed anywhere

@@ -2,6 +2,7 @@
 The plan step goes through subprocess.run; the run step streams via subprocess.Popen."""
 
 import json
+import os
 import threading
 import time
 import tomllib
@@ -239,7 +240,8 @@ def test_execute_job_writes_and_cleans_up_auth_state(monkeypatch):
     worker.execute_job(jid)
 
     assert seen["existed_during_run"] and seen["content"] == '{"cookies":[]}'
-    assert seen["mode"] == 0o600
+    if os.name != "nt":
+        assert seen["mode"] == 0o600  # POSIX only: chmod is a no-op on Windows
     workdir = worker.config.storage_root() / tid / rid
     assert not (workdir / ".qwatch" / "auth.json").exists()  # deleted after the run
     cfg = tomllib.loads((workdir / "qwatch.toml").read_text(encoding="utf-8"))

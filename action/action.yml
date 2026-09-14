@@ -74,6 +74,12 @@ runs:
         INPUT_WAIT_FOR_DEPLOYMENT: ${{ inputs.wait-for-deployment }}
         INPUT_LENS_URL: ${{ inputs.lens-url }}
         INPUT_LENS_TOKEN: ${{ inputs.lens-token }}
+        # passed as env, never interpolated into the script body: a `${{ }}` expansion is textual
+        # substitution into the shell source, so an input carrying a quote or `$(...)` would be
+        # parsed as script rather than as a value
+        LLM_API_KEY_ENV: ${{ inputs.llm-api-key-env }}
+        LLM_API_KEY: ${{ inputs.llm-api-key }}
+        ACTION_PATH: ${{ github.action_path }}
       run: |
-        export "${{ inputs.llm-api-key-env }}"="${{ inputs.llm-api-key }}"
-        python "${{ github.action_path }}/entrypoint.py"
+        export "$LLM_API_KEY_ENV=$LLM_API_KEY"
+        python "$ACTION_PATH/entrypoint.py"

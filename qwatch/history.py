@@ -5,7 +5,9 @@ from pathlib import Path
 
 HISTORY_PATH = Path(".qwatch/history.json")
 KNOWN_PATH = Path(".qwatch/known-issues.json")
-KEEP = 50  # runs remembered per test
+KEEP = 20  # runs remembered per test — the cap docs/IMPL-2-BLOCKING-DEFECTS.md 2A sets.
+# history.json is a committed file in the customer's repo, so growth is their problem to
+# live with: at 20 a 40-case suite settles around 165 KB, against 5.5's 500 KB ceiling.
 
 # A reserved top-level key, not a test id — history.json is a public artifact format once the
 # engine is published (docs/IMPL-5-SECONDARY-ISSUES.md 5.8), so a future incompatible change to
