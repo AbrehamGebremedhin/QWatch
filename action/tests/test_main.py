@@ -93,7 +93,7 @@ def test_bootstrap_run_opens_a_plan_review_pr_and_links_it(tmp_path, monkeypatch
 
     monkeypatch.setattr(main_mod, "_run_qwatch", fake_run)
     monkeypatch.setattr(main_mod, "open_plan_review_pr",
-                        lambda repo, token, branch: "https://github.com/o/r/pull/5")
+                        lambda repo, token, branch, first_plan=True: "https://github.com/o/r/pull/5")
     posted = []
     monkeypatch.setattr(main_mod.github_api, "upsert_check_run",
                         lambda *a, **kw: posted.append(kw))
@@ -118,7 +118,7 @@ def test_open_plan_review_pr_commits_and_opens_a_pr(tmp_path, monkeypatch):
                         lambda *a, **kw: "https://github.com/o/r/pull/5")
     url = main_mod.open_plan_review_pr("o/r", "tok", "main", run=fake_run)
     assert url == "https://github.com/o/r/pull/5"
-    assert ["git", "checkout", "-B", "qwatch/initial-plan"] in calls
+    assert ["git", "checkout", "-B", "qwatch/plan"] in calls
     assert any(c[:2] == ["git", "add"] for c in calls)
     assert any(c[:2] == ["git", "push"] for c in calls)
     assert (tmp_path / ".gitignore").read_text(encoding="utf-8") == ".qwatch/runs/\n"
@@ -396,3 +396,62 @@ def test_feature_branch_run_never_writes_or_pushes_history(tmp_path, monkeypatch
     assert main_mod.main() == 0
     assert "--history-only-read" in seen_args  # read, classify, never record
     assert history_commits == []               # and never pushed anywhere
+
+
+def _plan_repo(tmp_path, monkeypatch, *, ref="main", replan="true"):
+    monkeypatch.chdir(tmp_path)
+    (tmp_path / ".qwatch").mkdir()
+    (tmp_path / ".qwatch" / "testplan.json").write_text("[]", encoding="utf-8")
+    (tmp_path / "qwatch.toml").write_text('[target]\nrepo = "."\nurl = "http://x/"\n',
+                                          encoding="utf-8")
+    event = tmp_path / "event.json"
+    event.write_text(json.dumps({"repository": {"default_branch": "main"}}), encoding="utf-8")
+    monkeypatch.setenv("GITHUB_EVENT_NAME", "workflow_dispatch")
+    monkeypatch.setenv("GITHUB_EVENT_PATH", str(event))
+    monkeypatch.setenv("GITHUB_REPOSITORY", "o/r")
+    monkeypatch.setenv("GITHUB_SHA", "abc123")
+    monkeypatch.setenv("GITHUB_REF_NAME", ref)
+    monkeypatch.setenv("INPUT_TARGET_URL", "https://staging.example.com")
+    monkeypatch.setenv("INPUT_GITHUB_TOKEN", "tok")
+    monkeypatch.setenv("INPUT_REPLAN", replan)
+
+
+def test_replan_proposes_a_pr_and_never_runs_the_suite(tmp_path, monkeypatch):
+    """§IMPL-3 stage 4 gate 4 — a re-plan arrives as a reviewable PR diff, never a silent
+    overwrite of the committed suite."""
+    _plan_repo(tmp_path, monkeypatch)
+    seen = []
+    monkeypatch.setattr(main_mod, "_run_qwatch",
+                        lambda *a, config_path: seen.append(a) or NS(returncode=0))
+    monkeypatch.setattr(main_mod.github_api, "upsert_check_run", lambda *a, **kw: None)
+    proposed = {}
+    monkeypatch.setattr(main_mod, "open_plan_review_pr",
+                        lambda repo, token, base, first_plan=True: proposed.update(
+                            base=base, first_plan=first_plan) or "https://pr")
+
+    assert main_mod.main() == 0
+    assert seen == [("plan",)]                              # proposed, never executed
+    assert proposed == {"base": "main", "first_plan": False}  # and framed as an update
+
+
+def test_replan_is_ignored_off_the_default_branch(tmp_path, monkeypatch):
+    """The plan is a default-branch artifact: a feature branch re-planning would propose a suite
+    against a base it was never generated from."""
+    _plan_repo(tmp_path, monkeypatch, ref="feature/x")
+    seen = []
+
+    def fake_run(*args, config_path):
+        seen.append(args)
+        rd = tmp_path / ".qwatch" / "runs" / "20260101-000000"
+        rd.mkdir(parents=True)
+        (rd / "results.json").write_text(json.dumps({"results": []}), encoding="utf-8")
+        return NS(returncode=0)
+
+    monkeypatch.setattr(main_mod, "_run_qwatch", fake_run)
+    monkeypatch.setattr(main_mod.github_api, "upsert_check_run", lambda *a, **kw: None)
+    monkeypatch.setattr(main_mod, "commit_history", lambda *a, **kw: None)
+    monkeypatch.setattr(main_mod, "open_plan_review_pr",
+                        lambda *a, **kw: pytest.fail("must not propose a plan off the default branch"))
+
+    assert main_mod.main() == 0
+    assert seen == [("run", "--history-only-read")]

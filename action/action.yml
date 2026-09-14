@@ -30,6 +30,10 @@ inputs:
     description: "If true and neither target-url nor target-url-template is set, poll for a successful deployment_status on this ref and use its environment URL."
     required: false
     default: "false"
+  replan:
+    description: "Re-generate the test plan and open it as a pull request against the default branch instead of running the suite. Default-branch runs only; a plan is never overwritten in place."
+    required: false
+    default: "false"
   qwatch-version:
     description: "Version spec for `pip install qwatch==...`. Empty installs the latest release."
     required: false
@@ -72,6 +76,7 @@ runs:
         INPUT_TARGET_URL: ${{ inputs.target-url }}
         INPUT_TARGET_URL_TEMPLATE: ${{ inputs.target-url-template }}
         INPUT_WAIT_FOR_DEPLOYMENT: ${{ inputs.wait-for-deployment }}
+        INPUT_REPLAN: ${{ inputs.replan }}
         INPUT_LENS_URL: ${{ inputs.lens-url }}
         INPUT_LENS_TOKEN: ${{ inputs.lens-token }}
         # passed as env, never interpolated into the script body: a `${{ }}` expansion is textual

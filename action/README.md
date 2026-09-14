@@ -17,10 +17,12 @@ move to its own repository later without a code change.
    ref being tested.
 3. If no `.qwatch/testplan.json` is committed yet, runs `qwatch plan` — which also crawls the
    live app for a route inventory and any anomalies it notices along the way
-   (`docs/IMPL-3-PHASED-PLAN.md` Stage 4) — then commits the result to a `qwatch/initial-plan`
-   branch and opens (or updates) a pull request against your default branch, linked from a
-   neutral Check Run. The first run proposes a *reviewable diff*, never a silent first commit and
-   never a plan that evaporates when the ephemeral CI checkout is thrown away. Needs
+   (`docs/IMPL-3-PHASED-PLAN.md` Stage 4) — then commits the result to a `qwatch/plan` branch
+   and opens (or updates) a pull request against your default branch, linked from a neutral Check
+   Run. Set `replan: true` to do the same deliberately later, on the default branch: a re-plan is
+   a *reviewable diff* too, never a silent overwrite of the suite you already agreed to. The same
+   branch and the same PR are reused, so re-planning three times leaves one PR showing the current
+   proposal. Needs
    `contents: write` on the workflow token; without it, the Check Run falls back to naming the
    file for you to commit by hand. This covers the first-ever plan on a fresh repo — the Action
    has no input yet for triggering a `--changes`-driven re-plan of an *existing* plan; that stays
@@ -52,9 +54,9 @@ on:
     branches: [main]
 
 permissions:
-  contents: write    # push the initial-plan branch, and default-branch runs' history.json commit
+  contents: write    # push the qwatch/plan branch, and default-branch runs' history.json commit
   checks: write
-  pull-requests: write   # the PR comment, and opening/updating the initial-plan review PR
+  pull-requests: write   # the PR comment, and opening/updating the plan review PR
 
 jobs:
   qwatch:
@@ -91,9 +93,10 @@ this directory with `uses: ./action` from a workflow in the same repo, or `uses:
 | `target-url-template` | no | `""` | `{repo}`, `{pr}`, `{sha}` placeholders |
 | `wait-for-deployment` | no | `false` | Poll `deployment_status` for this ref when neither URL input is set |
 | `github-token` | no | `${{ github.token }}` | Needs `checks: write` + `pull-requests: write`; default-branch history commits also need `contents: write` |
+| `replan` | no | `false` | Re-generate the plan and open it as a PR instead of running the suite. Default-branch runs only |
 | `qwatch-version` | no | `""` (latest) | Pin with `pip install qwatch==X.Y.Z` |
 | `lens-url` | no | `""` | Base URL of a QWatch Cloud control plane — "the lens" (Stage 3). Omit to run standalone |
-| `lens-token` | no | `""` | An `ingest`-scoped token (`POST /tokens`, `scope=ingest`) for the account `lens-url` points at. Required if `lens-url` is set |
+| `lens-token` | no | `""` | An `ingest`-scoped token for the account `lens-url` points at — mint it on the dashboard's **Tokens** page. Required if `lens-url` is set |
 
 ## Not done here
 
