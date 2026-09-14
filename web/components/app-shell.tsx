@@ -6,10 +6,10 @@ import { useState } from "react";
 import {
   CreditCard,
   Gauge,
+  KeyRound,
   Menu,
   Send,
   Settings,
-  TerminalSquare,
 } from "lucide-react";
 import { Sheet, SheetContent, SheetTitle, SheetTrigger } from "@/components/ui/sheet";
 import { Button } from "@/components/ui/button";
@@ -21,7 +21,7 @@ import { useAccount } from "@/lib/queries";
 const NAV = [
   { href: "/app", label: "Dashboard", Icon: Gauge },
   { href: "/app/channels", label: "Channels", Icon: Send },
-  { href: "/app/runners", label: "Runners", Icon: TerminalSquare },
+  { href: "/app/tokens", label: "Tokens", Icon: KeyRound },
   { href: "/app/billing", label: "Billing", Icon: CreditCard },
   { href: "/app/settings", label: "Settings", Icon: Settings },
 ];

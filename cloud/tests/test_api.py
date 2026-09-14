@@ -527,11 +527,22 @@ def _zip_with(files):
     return buf.getvalue()
 
 
-def test_mint_agent_token_authenticates(client, tenant):
+def test_legacy_agent_token_endpoint_is_gone(client, tenant):
+    """§IMPL-4 divergence 1 — it minted by rotating the account key, so onboarding a runner
+    silently invalidated whatever bearer token CI was already holding."""
     _, _, headers = tenant
-    tok = client.post("/agent/tokens", headers=headers).json()["token"]
-    assert tok.startswith("qw_")
-    assert client.get("/repos", headers={"Authorization": f"Bearer {tok}"}).status_code == 200
+    assert client.post("/agent/tokens", headers=headers).status_code == 404
+
+
+def test_admin_scoped_token_drives_the_runner_endpoints(client, tenant):
+    """What replaced it: an additive `POST /tokens` row. Minting one leaves every other
+    credential for the account working, which was the whole point."""
+    _, _, headers = tenant
+    tok = client.post("/tokens", json={"name": "laptop", "scope": "admin"},
+                      headers=headers).json()["token"]
+    agent = {"Authorization": f"Bearer {tok}"}
+    assert client.get("/agent/jobs", headers=agent).status_code == 200
+    assert client.get("/repos", headers=agent).status_code == 200
 
 
 def test_agent_claims_only_local_queued_jobs(client, tenant):

@@ -6,6 +6,7 @@ import { NOT_MODIFIED, api, del, getWithEtag, patch, post, putRaw } from "@/lib/
 import {
   isTerminal,
   type Account,
+  type ApiToken,
   type Channel,
   type LogChunk,
   type Repo,
@@ -13,6 +14,7 @@ import {
   type RepoPlan,
   type Run,
   type TierInfo,
+  type TokenScope,
 } from "@/lib/types";
 
 export const keys = {
@@ -27,6 +29,7 @@ export const keys = {
   run: (id: string) => ["run", id] as const,
   plan: (repoId: string) => ["plan", repoId] as const,
   channels: ["channels"] as const,
+  tokens: ["tokens"] as const,
 };
 
 export function useAccount() {
@@ -213,9 +216,30 @@ export function useCheckout() {
   });
 }
 
-/** §5.7 — minting rotates the account's key, so the old one stops working. Shown once. */
-export function useMintAgentToken() {
-  return useMutation({ mutationFn: () => post<{ token: string }>("/agent/tokens") });
+/** §IMPL-4 divergence 1 — additive named tokens. The plaintext comes back on the mint response
+ * and nowhere else, so the caller has to show it immediately or lose it. */
+export function useTokens() {
+  return useQuery({
+    queryKey: keys.tokens,
+    queryFn: async () => (await api<{ tokens: ApiToken[] }>("/tokens")).tokens,
+  });
+}
+
+export function useMintToken() {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: (body: { name: string; scope: TokenScope; repo_id?: string | null }) =>
+      post<{ id: string; token: string; scope: TokenScope }>("/tokens", body),
+    onSuccess: () => qc.invalidateQueries({ queryKey: keys.tokens }),
+  });
+}
+
+export function useRevokeToken() {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: (id: string) => del<{ ok: boolean }>(`/tokens/${id}`),
+    onSuccess: () => qc.invalidateQueries({ queryKey: keys.tokens }),
+  });
 }
 
 export function useLogout() {

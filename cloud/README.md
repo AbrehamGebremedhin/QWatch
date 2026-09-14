@@ -110,7 +110,8 @@ account's channels into the engine's channel list, `[notify.*]` config, and secr
 ## Local runner agent (6.F)
 
 Repos with `execution = "local"` (localhost dev servers) run through a local runner. On the
-user's machine: `POST /agent/tokens` (from the dashboard) mints a token, then
+user's machine: mint an admin-scoped token on the dashboard's Tokens page (`POST /tokens`,
+`scope: "admin"` — additive, so it never invalidates another credential), then
 
 ```sh
 qwatch agent --server https://app.example.com --token qw_... --path /path/to/repo

@@ -444,17 +444,11 @@ def delete_token(tid: str, tenant=Depends(auth)):
 
 
 # -- local runner agent (execution: local) ------------------------------------
-# ponytail: still the legacy account-wide key, not the scoped tokens above — retire this once the
-# Action (not the local runner) is the primary consumer and the deprecation window has run out.
-
-@app.post("/agent/tokens")
-def mint_agent_token(tenant=Depends(auth)):
-    """Mint (rotate) the account's API key so a local runner can authenticate. Session-authed
-    from the dashboard; shown once."""
-    key = security.new_api_key()
-    db.set_api_key_hash(tenant["id"], security.hash_key(key))
-    return {"token": key}
-
+# `POST /agent/tokens` is retired (§IMPL-4 divergence 1): it minted by *rotating* the account-wide
+# key, so onboarding a laptop silently broke whatever bearer token CI was already using. A runner
+# now authenticates with an admin-scoped row from `POST /tokens` above, which is additive — the
+# endpoints below take `auth`, and an admin token satisfies it. Keys minted by the old endpoint
+# keep working through `_resolve_auth`'s legacy fallback; nothing mints a new one.
 
 @app.get("/agent/jobs")
 def agent_jobs(tenant=Depends(auth)):

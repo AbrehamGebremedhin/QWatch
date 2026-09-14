@@ -161,13 +161,6 @@ def list_jobs(tenant_id, limit=50, offset=0, repo_id=None, status=None):
         return [dict(r) for r in c.execute(q, args)]
 
 
-def set_api_key_hash(tenant_id, key_hash):
-    """Set/rotate the account's API key hash — how a GitHub-App account gets a token for its
-    local runner agent. ponytail: one key per account; a tokens table is the upgrade."""
-    with connect() as c:
-        c.execute("update tenants set api_key_hash=? where id=?", (key_hash, tenant_id))
-
-
 def claim_local_jobs(tenant_id, limit=5):
     """Atomically hand a runner agent its account's queued local-execution jobs (flip them to
     'running' so two agents don't double-run one). The claim starts the lease clock — from here

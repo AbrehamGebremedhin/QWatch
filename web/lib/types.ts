@@ -68,6 +68,21 @@ export type Repo = {
   auto_file_issues: number;
 };
 
+/** §IMPL-4 divergence 1 — a named, scoped credential. `ingest` posts run results and nothing
+ * else: it is the one that sits in dozens of repository secret stores. Minting never invalidates
+ * another token, unlike the account-key rotation this replaced. */
+export type TokenScope = "admin" | "ingest";
+
+export type ApiToken = {
+  id: string;
+  name: string;
+  scope: TokenScope;
+  repo_id: string | null;
+  created: number;
+  last_used: number | null;
+  revoked: number;
+};
+
 /** PATCH-only field: init_script is write-only, like the auth state, and never comes back on a
  * GET — it can embed a token. Kept off `Repo` so nothing renders it by accident. */
 export type RepoConfigWrite = Partial<Repo> & { init_script?: string };

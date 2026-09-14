@@ -2,7 +2,7 @@
 
 import { useRouter } from "next/navigation";
 import { useEffect, useState } from "react";
-import { CreditCard, Gauge, Plus, Send, Settings, TerminalSquare } from "lucide-react";
+import { CreditCard, Gauge, KeyRound, Plus, Send, Settings } from "lucide-react";
 import {
   Command,
   CommandDialog,
@@ -24,7 +24,7 @@ const PAGES = [
   { href: "/app", label: "Dashboard", Icon: Gauge },
   { href: "/app/connect", label: "Connect a repository", Icon: Plus },
   { href: "/app/channels", label: "Channels", Icon: Send },
-  { href: "/app/runners", label: "Runners", Icon: TerminalSquare },
+  { href: "/app/tokens", label: "Tokens", Icon: KeyRound },
   { href: "/app/billing", label: "Billing", Icon: CreditCard },
   { href: "/app/settings", label: "Settings", Icon: Settings },
 ];
