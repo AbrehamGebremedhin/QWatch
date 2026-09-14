@@ -194,11 +194,13 @@ it grants nothing an operator doesn't have. Paste the printed cookie into DevToo
 Cookies for `http://localhost:3000` (`domain: localhost`, `path: /`) and open `/app`. For the real
 flow instead, register a GitHub App and set its env vars — see [cloud/README.md](cloud/README.md).
 
-**4 — connect something.** In the dashboard: *Connect a repository* → **Local** →
-`http://localhost:3000` (or whatever your app is), then mint a runner token on **Runners** and
-start the agent in that repo. Hosted targets need a URL the API can actually reach, and
-`QWATCH_CLOUD_ALLOW_PRIVATE=1` above is what lets a hosted target point at your own machine —
-never set it in production.
+**4 — connect something.** In the dashboard: *Connect a repository* → a target URL. Connecting
+means adding the Action to that repository: mint an **ingest** token on **Tokens**, put it in the
+repo's secrets, and results appear here once the workflow runs. Repositories connected before the
+CI-first pivot keep their hosted/local execution and their switch on the repo page; new ones are
+CI (`docs/IMPL-1-CUTS-AND-HOLDS.md` hold B.2). For a local runner on the interim path, mint an
+**admin** token instead and run `qwatch agent` — `QWATCH_CLOUD_ALLOW_PRIVATE=1` above is what lets
+a hosted target point at your own machine, and it should never be set in production.
 
 Note that `GET /github/repos` will fail without a real GitHub App; the connect form falls back to
 typing `owner/name` by hand, which is all a local run needs.

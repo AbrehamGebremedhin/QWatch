@@ -197,16 +197,31 @@ function SettingsTab({ repo, armedIsLive }: { repo: Repo; armedIsLive: boolean }
         </p>
       </div>
 
-      <RadioCards
-        name="execution"
-        legend="Where it runs"
-        value={repo.execution}
-        onChange={(v: Execution) => save({ execution: v }, "Execution")}
-        options={[
-          { value: "hosted", label: "Hosted", hint: "We reach the target URL and drive it." },
-          { value: "local", label: "Local", hint: "A runner on your machine drives localhost." },
-        ]}
-      />
+      {/* A CI repository has nothing to choose: the Action runs the engine in its own workflow and
+          reports here. The hosted | local switch survives only for repositories connected before
+          that was the default (hold B.2) — it is not offered to new ones, and there is no way back
+          into it from CI. */}
+      {repo.execution === "ci" ? (
+        <div className="rounded-[3px] border border-hairline bg-ink-raised p-4">
+          <div className="eyebrow mb-1 text-bone-dim">Where it runs</div>
+          <p className="text-[13px]">
+            This repository&apos;s own GitHub Actions workflow, against the{" "}
+            <code className="font-mono">.qwatch/</code> directory it commits. Results are ingested
+            here after each run.
+          </p>
+        </div>
+      ) : (
+        <RadioCards
+          name="execution"
+          legend="Where it runs"
+          value={repo.execution}
+          onChange={(v: Execution) => save({ execution: v }, "Execution")}
+          options={[
+            { value: "hosted", label: "Hosted", hint: "We reach the target URL and drive it." },
+            { value: "local", label: "Local", hint: "A runner on your machine drives localhost." },
+          ]}
+        />
+      )}
 
       <div className="overflow-hidden rounded-[3px] border border-hairline bg-ink-raised">
         <div className="flex items-center gap-4 p-4">

@@ -11,16 +11,19 @@ import { Label } from "@/components/ui/label";
 import { PageFrame } from "@/components/page-frame";
 import { RadioCards } from "@/components/radio-cards";
 import { useConnectRepo, useGithubRepos } from "@/lib/queries";
-import type { Execution } from "@/lib/types";
 
-// §5.4 — progressive disclosure: hosted and local reveal only what each actually needs.
+// Connecting a repository means adding the Action to it: the engine runs in the customer's own CI
+// against artifacts in their own repository, and this control plane is a lens over results it does
+// not own (docs/ASSESSMENT.md §7). The hosted | local execution split this page used to offer is
+// retired from the UI (docs/IMPL-1-CUTS-AND-HOLDS.md hold B.2, docs/IMPL-3-PHASED-PLAN.md stage 2
+// item 7) — both remain valid values on the API and on repositories already using them, but a new
+// repository is a CI one. Hosted execution returns as a deliberate convenience tier at stage 6.
 export default function ConnectPage() {
   const router = useRouter();
   const installed = useGithubRepos();
   const connect = useConnectRepo();
 
   const [fullName, setFullName] = useState("");
-  const [execution, setExecution] = useState<Execution>("hosted");
   const [targetUrl, setTargetUrl] = useState("");
   const [branchMode, setBranchMode] = useState<"all" | "list">("all");
   const [branchList, setBranchList] = useState("main");
@@ -33,7 +36,7 @@ export default function ConnectPage() {
       const repo = await connect.mutateAsync({
         full_name: fullName,
         target_url: targetUrl,
-        execution,
+        execution: "ci",
         branches: branchMode === "all" ? "all" : branchList,
       });
       toast.success(`Watching ${repo.full_name}`);
@@ -94,28 +97,6 @@ export default function ConnectPage() {
           )}
         </div>
 
-        <RadioCards
-          name="execution"
-          legend="Where it runs"
-          value={execution}
-          onChange={(v) => {
-            setExecution(v);
-            setUrlError("");
-          }}
-          options={[
-            {
-              value: "hosted",
-              label: "Hosted",
-              hint: "We drive the browser against a URL we can reach — staging, preview, production.",
-            },
-            {
-              value: "local",
-              label: "Local",
-              hint: "A runner on your machine drives the browser, so QWatch can reach localhost.",
-            },
-          ]}
-        />
-
         <div>
           <Label htmlFor="url" className="eyebrow mb-2 block">
             Target URL
@@ -127,7 +108,7 @@ export default function ConnectPage() {
             value={targetUrl}
             onChange={(e) => setTargetUrl(e.target.value)}
             onBlur={() => setUrlError("")}
-            placeholder={execution === "local" ? "http://localhost:3000" : "https://staging.example.com"}
+            placeholder="https://staging.example.com"
             aria-invalid={!!urlError}
             aria-describedby={urlError ? "url-error" : "url-hint"}
             className="font-mono"
@@ -138,9 +119,8 @@ export default function ConnectPage() {
             </p>
           ) : (
             <p id="url-hint" className="mt-2 text-[13px] text-bone-dim">
-              {execution === "local"
-                ? "Your dev server, as you open it in a browser."
-                : "The deployed app to test. Private and internal addresses are refused."}
+              The deployed app this repository&apos;s runs report against. A pull request tests its
+              own preview URL instead, resolved by the Action.
             </p>
           )}
         </div>
@@ -173,15 +153,15 @@ export default function ConnectPage() {
           ) : null}
         </div>
 
-        {execution === "local" ? (
-          <p className="rounded-[3px] border border-hairline bg-ink-raised p-3 text-[13px] text-bone-dim">
-            Local projects need a runner. After connecting, mint a token on{" "}
-            <Link href="/app/runners" className="text-signal hover:underline">
-              Runners
-            </Link>{" "}
-            and start the agent in your repo.
-          </p>
-        ) : null}
+        <p className="rounded-[3px] border border-hairline bg-ink-raised p-3 text-[13px] text-bone-dim">
+          Runs execute in this repository&apos;s own GitHub Actions workflow, against a{" "}
+          <code className="font-mono">.qwatch/</code> directory you commit and keep. After
+          connecting, mint an ingest token on{" "}
+          <Link href="/app/tokens" className="text-signal hover:underline">
+            Tokens
+          </Link>{" "}
+          and add the Action to the repository — results appear here once it runs.
+        </p>
 
         <div className="flex items-center gap-3 border-t border-hairline pt-6">
           <Button type="submit" disabled={connect.isPending}>
