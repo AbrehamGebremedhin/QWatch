@@ -31,7 +31,7 @@ surface, and — in the appendix — the interim execution modes.
 │ posts a Check Run + one PR comment directly, using the workflow's   │
 │ own GITHUB_TOKEN — no control-plane round trip required for this   │
 └──────────────────────────────┬───────────────────────────────────────┘
-                               │ (stage 3, not yet built) upload results
+                               │ (stage 3, shipped) upload results — opt-in
 ┌──────────────────────────────▼─── Control plane (cloud/) — "the lens" ───┐
 │ ingests results for history/trends/flake classification/sign-off;        │
 │ does not own .qwatch/, does not dispatch the run, cannot read the        │

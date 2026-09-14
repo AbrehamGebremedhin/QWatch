@@ -158,14 +158,17 @@ def _init_repo():
     Path(".qwatch").mkdir(exist_ok=True)
 
     gitignore = Path(".gitignore")
-    line = ".qwatch/runs/"
+    # both are per-run scratch: runs/ is results and screenshots, crawl-shots/ is what the
+    # planner's crawl captured on its way to routes.json
+    lines = [".qwatch/runs/", ".qwatch/crawl-shots/"]
     existing = gitignore.read_text(encoding="utf-8") if gitignore.exists() else ""
-    if line not in existing.splitlines():
+    missing = [l for l in lines if l not in existing.splitlines()]
+    if missing:
         with gitignore.open("a", encoding="utf-8") as f:
             if existing and not existing.endswith("\n"):
                 f.write("\n")
-            f.write(f"{line}\n")
-        print(f"Added {line} to .gitignore")
+            f.write("".join(f"{l}\n" for l in missing))
+        print(f"Added {' and '.join(missing)} to .gitignore")
 
     print("Created .qwatch/ — commit testplan.json, appnotes.md, known-issues.json and "
           "history.json as they appear; runs/ stays local.")

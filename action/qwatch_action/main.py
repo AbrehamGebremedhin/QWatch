@@ -91,16 +91,18 @@ PLAN_BRANCH = "qwatch/plan"   # one long-lived branch, force-pushed and re-PRd
 
 
 def _ensure_qwatch_runs_gitignored(gitignore_path=Path(".gitignore")):
-    """Mirrors qwatch init's own gitignore hygiene for the one file this flow itself commits to
-    — .qwatch/runs/ is per-run scratch (screenshots, results) and was never meant to be committed."""
-    line = ".qwatch/runs/"
+    """Mirrors qwatch init's own gitignore hygiene for the one commit this flow makes itself —
+    runs/ is per-run scratch (screenshots, results) and crawl-shots/ is what the planner's crawl
+    captured on its way to routes.json. Neither was ever meant to be committed."""
+    lines = [".qwatch/runs/", ".qwatch/crawl-shots/"]
     existing = gitignore_path.read_text(encoding="utf-8") if gitignore_path.exists() else ""
-    if line in existing.splitlines():
+    missing = [l for l in lines if l not in existing.splitlines()]
+    if not missing:
         return False
     with gitignore_path.open("a", encoding="utf-8") as f:
         if existing and not existing.endswith("\n"):
             f.write("\n")
-        f.write(f"{line}\n")
+        f.write("".join(f"{l}\n" for l in missing))
     return True
 
 

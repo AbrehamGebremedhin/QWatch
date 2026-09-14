@@ -30,6 +30,7 @@ backward-compatible default) is not breaking.
 | `results.json` | `qwatch run`/`retest` | `{time, target, model, browser, results: [...], auth_expired?: true}`. Each result carries `id`, `verdict`, `reason`, and on failure `severity`/`actual`/`repro`/`evidence`; environment/auth-expired outcomes carry `error: true` instead of a severity. | not yet — additive so far; add a version field before the first breaking change |
 | `progress.json` | `qwatch run` (live, per run dir) | `{cases: [{id, status, ...}]}`, mutated in place while a run executes | n/a — ephemeral, mid-run only, never read after the run ends |
 | `report.md`/`report.html`/`junit.xml` | `qwatch run`/`retest` | Rendered output for humans and CI systems (JUnit is the stable one, by definition of the format it implements) | n/a — presentation, not a contract |
+| `crawl-shots/` | `qwatch plan` (crawl phase) | Per-step screenshots the crawl captured — gitignored by `qwatch init`, same as `runs/` | n/a — scratch, never read after the crawl |
 | `auth.json` | `qwatch auth` (or the cloud worker, decrypted) | Playwright's own `storage_state` format (`{cookies, origins}`) | owned by Playwright, not this project |
 
 A version field's job is narrow: let a future incompatible shape change be migrated (`if "version"
@@ -64,7 +65,7 @@ one, or changing what an existing flag does, is.
 - Internal Python functions and module structure inside `qwatch/` (e.g. `runner.run_case`,
   `browser.Browser`'s constructor signature, `llm.tool_loop`'s parameters). Only the CLI surface,
   config keys, and artifact file formats above are the contract — not how the engine gets there.
-- The exact wording of LLM prompts (`RUN_SYSTEM`, `EXPLORE_SYSTEM`, etc.) and the browser tool
+- The exact wording of LLM prompts (`RUN_SYSTEM`, `CRAWL_SYSTEM`, etc.) and the browser tool
   schema exposed to the model. These change as verdict quality work lands
   (`docs/IMPL-5-SECONDARY-ISSUES.md` 5.1, 5.2) and are not something a caller should depend on.
 - `report.md`/`report.html`'s exact HTML/Markdown structure — read `results.json` or `junit.xml`

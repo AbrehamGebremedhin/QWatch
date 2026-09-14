@@ -71,8 +71,11 @@ competitors now cite Octomind's wind-down as the case study for vendor risk.
 2. An authenticated application is tested authenticated, with the session supplied from repository
    secrets, and no session material reaches the control plane.
 3. The PR comment updates in place across three pushes to the same PR — one comment, not three.
-4. A run against a fork PR degrades safely: no write access attempted, no secret exposure, and a
-   clear neutral check rather than a failure.
+4. A run against a fork PR degrades safely: no write access attempted, no secret exposure, and
+   no failed check. **Amended after implementation:** this originally said "a clear neutral check".
+   It cannot — GitHub hands a fork PR a read-only `GITHUB_TOKEN` and withholds secrets, so posting
+   a check run is itself a write the trigger has no permission for. The Action exits 0 with an
+   explanatory log line instead. `action/README.md` documents the behaviour.
 5. A failing run's PR comment contains repro steps that a second person can follow on a fresh
    account without access to the original run.
 

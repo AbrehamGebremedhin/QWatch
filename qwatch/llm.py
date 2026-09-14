@@ -65,8 +65,9 @@ def _elide_stale(msgs):
     The loop resends the whole transcript every step, and each browser tool result is a full
     page snapshot — so a 45-step test pays for ~45 snapshots on its final call alone, and cost
     grows quadratically with depth. The model reasons off the CURRENT page; the raw tree is dead
-    weight once superseded. ponytail: keeping the last 3 was enough in practice — raise KEEP_FULL
-    if a test needs to compare against a page it saw earlier.
+    weight once superseded. Do not raise KEEP_FULL to fix a case that needs an earlier page
+    (§IMPL-5 5.1): that trades a rare correctness problem for a guaranteed cost increase on every
+    run. `_elide_tool_result` keeps the parts a later comparison actually references instead.
     """
     tools = [i for i, m in enumerate(msgs) if isinstance(m, dict) and m.get("role") == "tool"]
     for i in tools[:-KEEP_FULL]:

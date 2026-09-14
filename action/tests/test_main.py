@@ -121,14 +121,16 @@ def test_open_plan_review_pr_commits_and_opens_a_pr(tmp_path, monkeypatch):
     assert ["git", "checkout", "-B", "qwatch/plan"] in calls
     assert any(c[:2] == ["git", "add"] for c in calls)
     assert any(c[:2] == ["git", "push"] for c in calls)
-    assert (tmp_path / ".gitignore").read_text(encoding="utf-8") == ".qwatch/runs/\n"
+    assert (tmp_path / ".gitignore").read_text(encoding="utf-8") == (
+        ".qwatch/runs/\n.qwatch/crawl-shots/\n")
 
 
 def test_open_plan_review_pr_returns_none_when_nothing_changed(tmp_path, monkeypatch):
     monkeypatch.chdir(tmp_path)
     (tmp_path / ".qwatch").mkdir()
     (tmp_path / ".qwatch" / "testplan.json").write_text("{}", encoding="utf-8")
-    (tmp_path / ".gitignore").write_text(".qwatch/runs/\n", encoding="utf-8")  # already ignored
+    (tmp_path / ".gitignore").write_text(".qwatch/runs/\n.qwatch/crawl-shots/\n",
+                                         encoding="utf-8")  # already ignored
 
     url = main_mod.open_plan_review_pr("o/r", "tok", "main",
                                        run=lambda cmd, **kw: NS(returncode=0))
@@ -154,7 +156,8 @@ def test_open_plan_review_pr_returns_none_when_push_fails(tmp_path, monkeypatch,
 
 def test_open_plan_review_pr_no_op_without_a_plan_or_gitignore_change(tmp_path, monkeypatch):
     monkeypatch.chdir(tmp_path)
-    (tmp_path / ".gitignore").write_text(".qwatch/runs/\n", encoding="utf-8")  # already ignored
+    (tmp_path / ".gitignore").write_text(".qwatch/runs/\n.qwatch/crawl-shots/\n",
+                                         encoding="utf-8")  # already ignored
     calls = []
     url = main_mod.open_plan_review_pr("o/r", "tok", "main",
                                        run=lambda cmd, **kw: calls.append(cmd) or NS(returncode=0))

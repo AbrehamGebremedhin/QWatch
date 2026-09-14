@@ -206,7 +206,7 @@ def _subprocess_env(tenant, extra=None):
             pass  # fall back to public access rather than failing the whole run
     elif has_custody and tenant.get("github_token_enc"):  # legacy operator-provisioned PAT
         env["GITHUB_TOKEN"] = security.decrypt(tenant["github_token_enc"])
-    env.update(extra or {})  # channel secrets (bot token, webhook urls, smtp password)
+    env.update(extra or {})  # channel secrets (bot token, webhook urls)
     return env
 
 
