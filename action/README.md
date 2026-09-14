@@ -107,9 +107,11 @@ project, not to an autonomous coding pass:
   it does. The prep work for that publish *is* done: [docs/COMPATIBILITY.md](../docs/COMPATIBILITY.md)
   documents the config/artifact/exit-code surface that becomes a promise to strangers the moment
   this ships, and `testplan.json`/`history.json` already carry a version field.
-- **Choosing an open-source licence and making the repository public.** `docs/ASSESSMENT.md` §7
-  and this stage's rationale (§"Why open source lands here") argue for it, but licence choice and
-  visibility are the repository owner's call.
+- **Making the repository public.** The licence is settled — the engine is Apache-2.0
+  ([LICENSE](../LICENSE)), and `pyproject.toml` carries the metadata a publish needs. What is left
+  is the owner's call on visibility, and on whether `cloud/` and `web/` move to a separate private
+  repository first: the root licence covers this tree, and the plan is that only `qwatch/` is
+  published (`docs/IMPL-3-PHASED-PLAN.md` stage 2, item 6).
 - **Registering a real GitHub App / marketplace listing**, and moving this directory to its own
   repository (`qwatch-ai/qwatch-action` in the plan's own example naming — a placeholder, not a
   claim that such an org exists).

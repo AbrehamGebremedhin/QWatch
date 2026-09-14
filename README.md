@@ -204,3 +204,15 @@ a hosted target point at your own machine, and it should never be set in product
 
 Note that `GET /github/repos` will fail without a real GitHub App; the connect form falls back to
 typing `owner/name` by hand, which is all a local run needs.
+
+## Licence
+
+The engine (`qwatch/`) is **Apache-2.0** — [LICENSE](LICENSE) — and is the piece intended for
+publication: a portable CLI you can run anywhere, over artifacts your repository owns. That is the
+whole positioning (`docs/ASSESSMENT.md` §7), so the claim has to be verifiable rather than
+asserted.
+
+`cloud/` and `web/` are in this tree under the same root licence today, but they are not published
+packages and carry no compatibility promise (`docs/COMPATIBILITY.md`). The plan is that only the
+engine ships (`docs/IMPL-3-PHASED-PLAN.md` stage 2, item 6); **separating them, or deciding the
+root licence covers all three, is a call to make before this repository goes public.**
